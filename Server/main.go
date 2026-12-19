@@ -1,0 +1,89 @@
+// The tunnel and this service both validate the same Cloudflare Access assertion.
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	_ "github.com/lib/pq"
+)
+
+const path = "/mobile/v1/snapshot"
+
+type readSnapshot func(context.Context) ([]byte, error)
+
+func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		if r.URL.RequestURI() != path {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Method != http.MethodGet || r.ContentLength != 0 {
+			w.Header().Set("Allow", "GET")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		assertion := r.Header.Get("Cf-Access-Jwt-Assertion")
+		token, err := verifier.Verify(ctx, assertion)
+		if err != nil || token.Subject == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		result, err := read(ctx)
+		if err != nil || len(result) > 32768 || !json.Valid(result) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(result)
+	}
+}
+
+func main() {
+	team, aud := os.Getenv("CF_ACCESS_TEAM"), os.Getenv("CF_ACCESS_AUD")
+	if !regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,62}$").MatchString(team) || aud == "" {
+		log.Fatal("Access configuration required")
+	}
+	issuer := "https://" + team + ".cloudflareaccess.com"
+	ctx := oidc.ClientContext(context.Background(), &http.Client{Timeout: 4 * time.Second})
+	keys := oidc.NewRemoteKeySet(ctx, issuer+"/cdn-cgi/access/certs")
+	verifier := oidc.NewVerifier(issuer, keys, &oidc.Config{ClientID: aud})
+	secret, err := os.ReadFile("/run/secrets/drive-password")
+	password := strings.TrimSpace(string(secret))
+	if err != nil || !regexp.MustCompile("^[0-9a-f]{64}$").MatchString(password) {
+		log.Fatal("Reader secret missing or invalid")
+	}
+	db, err := sql.Open("postgres", "user=drive_reader connect_timeout=3 password="+password)
+	if err != nil {
+		log.Fatal("Invalid database configuration")
+	}
+	db.SetMaxOpenConns(2)
+	db.SetConnMaxIdleTime(time.Minute)
+	read := func(ctx context.Context) ([]byte, error) {
+		var payload []byte
+		err := db.QueryRowContext(ctx, "SELECT payload FROM atrium_mobile.snapshot").Scan(&payload)
+		return payload, err
+	}
+	server := http.Server{
+		Addr: ":8080", Handler: endpoint(verifier, read), ErrorLog: log.New(io.Discard, "", 0),
+		ReadTimeout: 5 * time.Second, WriteTimeout: 12 * time.Second, IdleTimeout: 30 * time.Second,
+		MaxHeaderBytes: 32768,
+	}
+	if server.ListenAndServe() != nil {
+		log.Fatal("HTTP service stopped")
+	}
+}

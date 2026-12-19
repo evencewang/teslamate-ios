@@ -1,0 +1,28 @@
+name: atrium-drive
+services:
+  drive:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    pids_limit: 32
+    environment:
+      CF_ACCESS_TEAM: ${CF_ACCESS_TEAM:?Cloudflare team slug required}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:?Access application audience required}
+      PGHOST: ${PGHOST:-database}
+      PGDATABASE: ${PGDATABASE:-teslamate}
+      PGSSLMODE: ${PGSSLMODE:-disable}
+      PGOPTIONS: "-c timezone=${PGTZ:-UTC}"
+    volumes:
+      - ./drive-password:/run/secrets/drive-password:ro
+      - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+    networks: [db, edge]
+    logging:
+      driver: json-file
+      options: { max-size: 1m, max-file: '2' }
+networks:
+  db: { external: true, name: "${DB_NETWORK:-teslamate_db}" }
+  edge: { external: true, name: "${EDGE_NETWORK:-teslamate_edge}" }

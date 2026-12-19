@@ -1,0 +1,178 @@
+import Foundation
+import Observation
+
+@MainActor @Observable
+final class DriveStore {
+    var address: String
+    var source: Source
+    var signInURL: URL?
+    private(set) var connection: Connection?
+    private(set) var reading: Snapshot?
+    private(set) var checkedAt: Date?
+    private(set) var isDemo = false
+    private(set) var busy = false
+    private(set) var message: String?
+    private(set) var needsSignIn = false
+    private let vault: Vault
+    private let fetch: (Reader, String?) async throws -> Snapshot
+    private var lastAttempt: Date?
+
+    init(vault: Vault = Vault(),
+         fetch: @escaping (Reader, String?) async throws -> Snapshot = { try await $0.fetch(token: $1) }) {
+        self.vault = vault
+        self.fetch = fetch
+        let settings = Bundle.main.infoDictionary
+        address = settings?["DriveHost"] as? String ?? ""
+        source = Source(rawValue: settings?["DriveSource"] as? String ?? "") ?? .standard
+        #if DEBUG
+        let process = ProcessInfo.processInfo
+        if vault.account == "connection", process.environment["XCTestConfigurationFilePath"] != nil {
+            address = ""
+            source = .standard
+            return
+        }
+        if let index = process.arguments.firstIndex(of: "-example"), index + 1 < process.arguments.count {
+            address = ""
+            source = .standard
+            let example = process.arguments[index + 1]
+            guard example != "welcome" else { return }
+            demo()
+            if example == "offline" {
+                source = .history
+                reading = reading?.summary
+                reading?.recordedAt = .now.addingTimeInterval(-7200)
+                checkedAt = .now.addingTimeInterval(-3600)
+                message = "Offline. Showing your last reading."
+            } else if example == "empty" {
+                reading = Snapshot(unit: "km", state: "unknown", week: [], trips: [], charges: [])
+            }
+            return
+        }
+        #endif
+        do {
+            if let saved = try vault.load() {
+                connection = saved
+                address = saved.host
+                source = saved.source
+                reading = saved.summary
+                checkedAt = saved.checkedAt
+            }
+        } catch {
+            message = "Couldn’t open the saved connection. Unlock your phone and try again."
+        }
+    }
+
+    func demo() {
+        guard connection == nil, !busy else { return }
+        message = nil
+        isDemo = true
+        checkedAt = .now
+        reading = .demo()
+    }
+
+    func disconnect() {
+        guard !busy else { return }
+        if !isDemo {
+            do { try vault.delete() } catch {
+                message = "Couldn’t remove the saved connection. Unlock your phone and try again."
+                return
+            }
+            address = ""
+            source = .standard
+        }
+        isDemo = false
+        connection = nil
+        reading = nil
+        checkedAt = nil
+        message = nil
+        needsSignIn = false
+        lastAttempt = nil
+    }
+
+    func resume() async {
+        guard connection != nil, !needsSignIn, signInURL == nil,
+              lastAttempt.map({ Date().timeIntervalSince($0) > 60 }) ?? true else { return }
+        await refresh()
+    }
+
+    func signInFailed() {
+        signInURL = nil
+        message = "Sign-in didn’t finish. Check that your server uses Cloudflare email codes."
+    }
+
+    func refresh(interactive: Bool = false, cookie: HTTPCookie? = nil, switchingTo choice: Source? = nil) async {
+        guard !isDemo, !busy else { return }
+        busy = true
+        defer { busy = false }
+        message = nil
+        lastAttempt = .now
+        signInURL = nil
+        do {
+            let reader = try Reader(address: address.trimmingCharacters(in: .whitespacesAndNewlines), source: choice ?? source)
+            var current = connection ?? Connection(host: reader.host, source: source)
+            guard current.host == reader.host, current.source == source else { throw ReadFailure.address }
+            current.source = reader.source
+            if let cookie {
+                guard [reader.host, "." + reader.host].contains(cookie.domain.lowercased()),
+                      cookie.isSecure, cookie.name == "CF_Authorization", cookie.path == "/" else {
+                    throw ReadFailure.signIn
+                }
+                current.token = cookie.value
+                current.expires = cookie.isSessionOnly ? nil : cookie.expiresDate
+            }
+            if current.token != nil, current.validToken == nil {
+                throw ReadFailure.signIn
+            }
+
+            let snapshot = try await fetch(reader, current.validToken)
+            guard !Task.isCancelled else { return }
+            let now = Date()
+            current.update(with: snapshot, at: now)
+            connection = current
+            source = current.source
+            reading = snapshot
+            checkedAt = now
+            needsSignIn = false
+            try vault.save(current)
+        } catch ReadFailure.signIn {
+            if choice != nil {
+                message = "Couldn’t switch sources. Check your access and try again."
+                return
+            }
+            if connection != nil {
+                needsSignIn = true
+                message = "Sign in again to update your readings."
+                reading = connection?.summary
+                connection?.token = nil
+                connection?.expires = nil
+                if let connection {
+                    do { try vault.save(connection) } catch {
+                        message = "Couldn’t clear the expired session. Disconnect and try again."
+                        return
+                    }
+                }
+            }
+            if interactive && cookie == nil {
+                signInURL = try? Reader(address: address.trimmingCharacters(in: .whitespacesAndNewlines),
+                                        source: source).url
+            } else {
+                message = cookie == nil ? "Sign in again to update your readings." : "Access denied. Check your sign-in and try again."
+            }
+        } catch ReadFailure.address {
+            message = "Enter a hostname such as cars.example.com. Use HTTPS without a path or custom port."
+        } catch ReadFailure.multipleVehicles {
+            message = "This dashboard supports one enabled vehicle."
+        } catch ReadFailure.unsupported {
+            message = (choice ?? source) == .history
+                ? "No compatible history add-on found. Check your server or use Standard."
+                : "Couldn’t read the TeslaMate dashboard. Check the hostname and server version."
+        } catch ReadFailure.offline {
+            message = reading == nil ? "You’re offline. Reconnect and try again." : "Offline. Showing your last reading."
+        } catch Vault.StorageError.unavailable {
+            message = "Couldn’t save this reading securely. It’s available until you close the app."
+        } catch {
+            message = reading == nil ? "Couldn’t reach your server. Check the address and connection."
+                                     : "Refresh failed. Showing your last reading."
+        }
+    }
+}
