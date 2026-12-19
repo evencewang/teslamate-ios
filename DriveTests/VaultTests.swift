@@ -80,6 +80,45 @@ final class VaultTests: XCTestCase {
         XCTAssertNotNil(store.reading)
     }
 
+    @MainActor func testDemoCostUsesNoNetworkOrKeychainAndRejectsStaleEdits() async throws {
+        let vault = Vault(account: UUID().uuidString)
+        let store = DriveStore(vault: vault) { _, _ in XCTFail("Demo should never fetch"); throw ReadFailure.offline }
+        store.demo()
+        let original = try XCTUnwrap(store.reading?.charges?[1])
+        XCTAssertNil(original.cost)
+        let total = try XCTUnwrap(store.reading?.totals)
+        try await store.saveCost(original, cents: 1490)
+        XCTAssertEqual(store.reading?.charges?[1].cost, 14.9)
+        XCTAssertEqual(store.reading?.totals?.priced, total.priced + 1)
+        XCTAssertEqual(try XCTUnwrap(store.reading?.totals?.cost), try XCTUnwrap(total.cost) + 14.9, accuracy: 0.001)
+        do { try await store.saveCost(original, cents: 1); XCTFail("Stale price") }
+        catch { XCTAssertEqual(error as? CostFailure, .conflict) }
+        try await store.saveCost(try XCTUnwrap(store.reading?.charges?[1]), cents: 0)
+        XCTAssertEqual(store.reading?.totals?.priced, total.priced + 1)
+        for charge in try XCTUnwrap(store.reading?.charges) where charge.cost == nil {
+            try await store.saveCost(charge, cents: 220)
+        }
+        XCTAssertTrue(try XCTUnwrap(store.reading?.months).allSatisfy { $0.priced == $0.charges })
+        XCTAssertNil(try vault.load())
+        store.disconnect()
+        store.demo()
+        XCTAssertNil(store.reading?.charges?[1].cost)
+    }
+
+    @MainActor func testSourceSwitchRecoversFromAnExpiredIdentity() async throws {
+        let vault = Vault(account: UUID().uuidString)
+        defer { try? vault.delete() }
+        let saved = Connection(host: "cars.example.com", source: .standard,
+                               token: "fixture", expires: .distantPast, summary: Snapshot.demo().summary, checkedAt: .now)
+        try vault.save(saved)
+        let store = DriveStore(vault: vault) { _, _ in throw ReadFailure.signIn }
+        await store.refresh(switchingTo: .history)
+        XCTAssertTrue(store.needsSignIn)
+        XCTAssertEqual(store.source, .standard)
+        XCTAssertNotNil(store.reading)
+        XCTAssertTrue(store.message?.contains("Sign in again") == true)
+    }
+
     @MainActor func testDemoLeavesNoSavedConnection() throws {
         let vault = Vault(account: UUID().uuidString)
         let store = DriveStore(vault: vault)

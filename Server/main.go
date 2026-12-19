@@ -21,7 +21,7 @@ const path = "/mobile/v1/snapshot"
 
 type readSnapshot func(context.Context) ([]byte, error)
 
-func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot) http.HandlerFunc {
+func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEditor) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -30,8 +30,13 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot) http.HandlerFun
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		if r.Method != http.MethodGet || r.ContentLength != 0 {
-			w.Header().Set("Allow", "GET")
+		patch := r.Method == http.MethodPatch && editor != nil
+		if !patch && (r.Method != http.MethodGet || r.ContentLength != 0) {
+			allow := "GET"
+			if editor != nil {
+				allow += ", PATCH"
+			}
+			w.Header().Set("Allow", allow)
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
@@ -43,14 +48,43 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot) http.HandlerFun
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		canEdit := editor.allowed(token)
+		if patch {
+			if !canEdit {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			editor.patch(ctx, w, r)
+			return
+		}
 		result, err := read(ctx)
 		if err != nil || len(result) > 32768 || !json.Valid(result) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
+		if canEdit {
+			w.Header().Set("X-Drive-Cost", "CAD")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(result)
 	}
+}
+
+var hexSecret = regexp.MustCompile("^[0-9a-f]{64}$")
+
+func database(role, file string) *sql.DB {
+	secret, err := os.ReadFile("/run/secrets/" + file)
+	password := strings.TrimSpace(string(secret))
+	if err != nil || !hexSecret.MatchString(password) {
+		log.Fatal("Missing database secret")
+	}
+	db, err := sql.Open("postgres", "user="+role+" connect_timeout=3 password="+password)
+	if err != nil {
+		log.Fatal("Invalid database configuration")
+	}
+	db.SetMaxOpenConns(2)
+	db.SetConnMaxIdleTime(time.Minute)
+	return db
 }
 
 func main() {
@@ -62,24 +96,14 @@ func main() {
 	ctx := oidc.ClientContext(context.Background(), &http.Client{Timeout: 4 * time.Second})
 	keys := oidc.NewRemoteKeySet(ctx, issuer+"/cdn-cgi/access/certs")
 	verifier := oidc.NewVerifier(issuer, keys, &oidc.Config{ClientID: aud})
-	secret, err := os.ReadFile("/run/secrets/drive-password")
-	password := strings.TrimSpace(string(secret))
-	if err != nil || !regexp.MustCompile("^[0-9a-f]{64}$").MatchString(password) {
-		log.Fatal("Reader secret missing or invalid")
-	}
-	db, err := sql.Open("postgres", "user=drive_reader connect_timeout=3 password="+password)
-	if err != nil {
-		log.Fatal("Invalid database configuration")
-	}
-	db.SetMaxOpenConns(2)
-	db.SetConnMaxIdleTime(time.Minute)
+	db := database("drive_reader", "drive-password")
 	read := func(ctx context.Context) ([]byte, error) {
 		var payload []byte
 		err := db.QueryRowContext(ctx, "SELECT payload FROM atrium_mobile.snapshot").Scan(&payload)
 		return payload, err
 	}
 	server := http.Server{
-		Addr: ":8080", Handler: endpoint(verifier, read), ErrorLog: log.New(io.Discard, "", 0),
+		Addr: ":8080", Handler: endpoint(verifier, read, configuredEditor()), ErrorLog: log.New(io.Discard, "", 0),
 		ReadTimeout: 5 * time.Second, WriteTimeout: 12 * time.Second, IdleTimeout: 30 * time.Second,
 		MaxHeaderBytes: 32768,
 	}

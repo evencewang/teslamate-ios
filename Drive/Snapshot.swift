@@ -1,7 +1,7 @@
 import Foundation
 
 struct Snapshot: Codable, Equatable, Sendable {
-    let unit: String
+    var unit: String
     let state: String
     var recordedAt: Date?
     var battery: Int?
@@ -13,6 +13,13 @@ struct Snapshot: Codable, Equatable, Sendable {
     var trips: [Trip]?
     var charges: [Charge]?
     var zone: String?
+    var vehicle: Vehicle?
+    var earlierTrips: [Trip]?
+    var earlierCharges: [Charge]?
+    var months: [Month]?
+    var totals: Totals?
+    var odometer: Odometer?
+    var editCosts: Bool?
 
     var timeZone: TimeZone { zone.flatMap(TimeZone.init(identifier:)) ?? .current }
 
@@ -21,15 +28,30 @@ struct Snapshot: Codable, Equatable, Sendable {
         result.week = nil
         result.trips = nil
         result.charges = nil
+        result.vehicle = nil
+        result.earlierTrips = nil
+        result.earlierCharges = nil
+        result.months = nil
+        result.totals = nil
+        result.odometer = nil
+        result.editCosts = nil
         return result
     }
 
     static func decode(_ data: Data) throws -> Snapshot {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
-        let snapshot = try decoder.decode(Self.self, from: data)
+        var snapshot = try decoder.decode(Self.self, from: data)
+        let olderTrips = snapshot.earlierTrips ?? []
+        let olderCharges = snapshot.earlierCharges ?? []
+        let months = snapshot.months ?? []
         guard let week = snapshot.week, let trips = snapshot.trips, let charges = snapshot.charges,
               week.count == 7, trips.count <= 12, charges.count <= 12,
+              olderTrips.count <= 28, olderCharges.count <= 28,
+              months.count <= 12, months.allSatisfy(\.valid),
+              zip(months, months.dropFirst()).allSatisfy({ $0.month < $1.month }),
+              snapshot.totals?.valid != false, snapshot.vehicle?.valid != false,
+              snapshot.odometer?.valid != false, snapshot.editCosts == nil,
               let zone = snapshot.zone, TimeZone(identifier: zone) != nil,
               ["km", "mi"].contains(snapshot.unit),
               ["charging", "driving", "online", "offline", "asleep", "unknown"].contains(snapshot.state),
@@ -42,10 +64,13 @@ struct Snapshot: Codable, Equatable, Sendable {
               zip(week, week.dropFirst()).allSatisfy({ $0.day < $1.day }),
               week.allSatisfy({ $0.day.timeIntervalSince1970 > 0 && $0.day.timeIntervalSinceNow < 300
                   && $0.km.validAmount && $0.kWh.validAmount }),
-              trips.allSatisfy({ $0.start.validEvent && (0...525600).contains($0.minutes) && $0.km.validAmount }),
-              charges.allSatisfy({ $0.start.validEvent && (0...525600).contains($0.minutes) && $0.kWh.validAmount
-                  && (0...100).contains($0.from ?? 0) && (0...100).contains($0.to ?? 0) })
+              (trips + olderTrips).allSatisfy(\.valid),
+              (charges + olderCharges).allSatisfy(\.valid)
         else { throw CocoaError(.coderReadCorrupt) }
+        snapshot.trips = trips + olderTrips
+        snapshot.charges = charges + olderCharges
+        snapshot.earlierTrips = nil
+        snapshot.earlierCharges = nil
         return snapshot
     }
 }
@@ -55,7 +80,40 @@ private extension Date {
 }
 
 private extension Optional where Wrapped == Double {
-    var validAmount: Bool { (0...1_000_000).contains(self ?? 0) }
+    var validAmount: Bool { (0...100_000_000).contains(self ?? 0) }
+    var validTemperature: Bool { (-100...100).contains(self ?? 0) }
+    var validCost: Bool { (-100_000_000...100_000_000).contains(self ?? 0) }
+}
+
+struct Vehicle: Codable, Equatable, Sendable {
+    var odometerKm: Double?
+    var estimatedRangeKm: Double?
+    var insideC: Double?
+    var outsideC: Double?
+    var temperatureUnit: String?
+    var chargeLimit: Int?
+    var locked: Bool?
+    var pluggedIn: Bool?
+    var speedKmH: Double?
+    var version: String?
+    var finishAt: Date?
+    var sampledAt: Date?
+    var pressureUnit: String?
+    var frontLeftBar: Double?
+    var frontRightBar: Double?
+    var rearLeftBar: Double?
+    var rearRightBar: Double?
+
+    fileprivate var valid: Bool {
+        odometerKm.validAmount && (0...5000).contains(estimatedRangeKm ?? 0)
+        && insideC.validTemperature && outsideC.validTemperature
+        && ["C", "F"].contains(temperatureUnit ?? "C")
+        && ["psi", "bar"].contains(pressureUnit ?? "bar")
+        && [frontLeftBar, frontRightBar, rearLeftBar, rearRightBar].allSatisfy { (0...12).contains($0 ?? 0) }
+        && (0...100).contains(chargeLimit ?? 0) && (0...500).contains(speedKmH ?? 0)
+        && sampledAt?.validEvent != false && (version == nil || version?.wholeMatch(of: /20[0-9]{2}(?:\.[0-9]{1,4}){1,4}/) != nil)
+        && (finishAt.map { abs($0.timeIntervalSinceNow) <= 7 * 86400 } ?? true)
+    }
 }
 
 struct Day: Codable, Equatable, Sendable {
@@ -64,10 +122,38 @@ struct Day: Codable, Equatable, Sendable {
     let kWh: Double?
 }
 
+struct SessionKey: Hashable {
+    let id: Int?
+    let start: Date
+}
+
 struct Trip: Codable, Equatable, Sendable {
     let start: Date
     let minutes: Int
     let km: Double?
+    var id: Int?
+    var energyKWh: Double?
+    var maxSpeedKmH: Double?
+    var ascentM: Int?
+    var descentM: Int?
+    var outsideC: Double?
+    var seconds: Double?
+    var estimatedKm: Double?
+    var key: SessionKey { SessionKey(id: id, start: start) }
+
+    var averageKmH: Double? {
+        guard let km, let seconds, seconds > 0 else { return nil }
+        return km * 3600 / seconds
+    }
+
+    fileprivate var valid: Bool {
+        start.validEvent && (0...525600).contains(minutes) && km.validAmount
+        && (1...Int(Int32.max)).contains(id ?? 1) && energyKWh.validAmount
+        && (0...31_536_030).contains(seconds ?? 0) && estimatedKm.validAmount
+        && (km == nil || estimatedKm == nil)
+        && (0...500).contains(maxSpeedKmH ?? 0) && outsideC.validTemperature
+        && (0...1_000_000).contains(ascentM ?? 0) && (0...1_000_000).contains(descentM ?? 0)
+    }
 }
 
 struct Charge: Codable, Equatable, Sendable {
@@ -76,4 +162,78 @@ struct Charge: Codable, Equatable, Sendable {
     let kWh: Double?
     let from: Int?
     let to: Int?
+    var usedKWh: Double?
+    var cost: Double?
+    var outsideC: Double?
+    var id: Int?
+    var seconds: Double?
+    var key: SessionKey { SessionKey(id: id, start: start) }
+    var end: Date { start.addingTimeInterval(seconds ?? Double(minutes * 60)) }
+
+    var averageKW: Double? {
+        guard let kWh, let seconds, seconds > 0 else { return nil }
+        return kWh * 3600 / seconds
+    }
+
+    fileprivate var valid: Bool {
+        start.validEvent && (0...525600).contains(minutes) && kWh.validAmount
+        && (0...100).contains(from ?? 0) && (0...100).contains(to ?? 0)
+        && usedKWh.validAmount && cost.validCost && outsideC.validTemperature
+        && (1...Int(Int32.max)).contains(id ?? 1) && (0...31_536_030).contains(seconds ?? 0)
+    }
+}
+
+struct Odometer: Codable, Equatable, Sendable {
+    let firstAt: Date
+    let firstKm: Double
+    let latestAt: Date
+    let latestKm: Double
+    let loggedKm: Double
+    let missingTrips: Int
+    let estimatedTrips: Int
+    let estimatedKm: Double
+
+    var increase: Double { latestKm - firstKm }
+    var gap: Double { increase - loggedKm }
+
+    fileprivate var valid: Bool {
+        firstAt.validEvent && latestAt.validEvent && firstAt <= latestAt && firstKm <= latestKm
+        && [firstKm, latestKm, loggedKm, estimatedKm].allSatisfy { (0...100_000_000).contains($0) }
+        && estimatedTrips >= 0 && estimatedTrips <= missingTrips
+        && (estimatedTrips > 0 || estimatedKm == 0)
+    }
+}
+
+struct Month: Codable, Equatable, Sendable {
+    let month: Date
+    let trips: Int
+    let charges: Int
+    let km: Double?
+    let addedKWh: Double?
+    let usedKWh: Double?
+    var cost: Double?
+    var priced: Int
+    let consumptionWhKm: Double?
+    let projectedRangeKm: Double?
+
+    fileprivate var valid: Bool {
+        month.validEvent && trips >= 0 && charges >= 0 && priced >= 0 && priced <= charges
+        && km.validAmount && addedKWh.validAmount && usedKWh.validAmount && cost.validCost
+        && consumptionWhKm.validAmount && (0...5000).contains(projectedRangeKm ?? 0)
+    }
+}
+
+struct Totals: Codable, Equatable, Sendable {
+    let since: Date?
+    let trips: Int
+    let charges: Int
+    let km: Double?
+    let addedKWh: Double?
+    var cost: Double?
+    var priced: Int
+
+    fileprivate var valid: Bool {
+        since?.validEvent != false && trips >= 0 && charges >= 0 && priced >= 0 && priced <= charges
+        && km.validAmount && addedKWh.validAmount && cost.validCost
+    }
 }

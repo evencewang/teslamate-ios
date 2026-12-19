@@ -1,0 +1,7 @@
+# Apply only after installing cost.sql and setting a single approved Access identity.
+services:
+  drive:
+    environment:
+      CF_COST_EMAIL_SHA256: ${CF_COST_EMAIL_SHA256:?One approved Cloudflare Access email digest required}
+    volumes:
+      - ./cost-password:/run/secrets/cost-password:ro

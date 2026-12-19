@@ -8,6 +8,24 @@ enum ReadFailure: Error {
     case address, signIn, offline, unavailable, unsupported, multipleVehicles
 }
 
+enum CostFailure: Error {
+    case conflict, signIn, unconfirmed, unavailable
+}
+
+struct TrackPoint: Equatable, Sendable {
+    let latitude: Double
+    let longitude: Double
+}
+
+private extension TrackPoint {
+    init?(lat: String?, lon: String?) {
+        guard let lat, let lon, let latitude = Double(lat), let longitude = Double(lon),
+              latitude.isFinite, (-90...90).contains(latitude),
+              longitude.isFinite, (-180...180).contains(longitude) else { return nil }
+        self.init(latitude: latitude, longitude: longitude)
+    }
+}
+
 struct Reader: Sendable {
     let host: String
     let source: Source
@@ -32,11 +50,21 @@ struct Reader: Sendable {
 
     private var contentType: String { source == .standard ? "text/html" : "application/json" }
 
-    func request(token: String?) throws -> URLRequest {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+    private func routeURL(_ id: Int) throws -> URL {
+        guard source == .history, (1...Int(Int32.max)).contains(id),
+              let endpoint = URL(string: "https://\(host)/drive/\(id)/gpx")
+        else { throw ReadFailure.unsupported }
+        return endpoint
+    }
+
+    func request(token: String?, tripID: Int? = nil) throws -> URLRequest {
+        let endpoint = try tripID.map(routeURL) ?? url
+        if tripID != nil && token == nil { throw ReadFailure.signIn }
+        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.httpMethod = "GET"
         request.httpShouldHandleCookies = false
-        request.setValue(contentType, forHTTPHeaderField: "Accept")
+        // TeslaMate routes its XML export through the HTML browser pipeline.
+        request.setValue(tripID == nil ? contentType : "application/xml, text/html", forHTTPHeaderField: "Accept")
         if let token {
             guard token.wholeMatch(of: /[A-Za-z0-9._-]+/) != nil else { throw ReadFailure.signIn }
             request.setValue("CF_Authorization=" + token, forHTTPHeaderField: "Cookie")
@@ -45,7 +73,56 @@ struct Reader: Sendable {
     }
 
     func fetch(token: String?) async throws -> Snapshot {
-        let request = try request(token: token)
+        try await perform(request(token: token), decode: decode)
+    }
+
+    func costRequest(_ charge: Charge, cents: Int, token: String?) throws -> URLRequest {
+        guard source == .history, let token else { throw CostFailure.signIn }
+        guard let id = charge.id, (1...Int(Int32.max)).contains(id), (0...999_999).contains(cents),
+              charge.start.timeIntervalSince1970 > 0, charge.start.timeIntervalSinceNow < 300,
+              (-100_000_000...100_000_000).contains(charge.cost ?? 0) else { throw CostFailure.unavailable }
+        var patch = try request(token: token)
+        patch.httpMethod = "PATCH"
+        patch.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        patch.setValue("CAD", forHTTPHeaderField: "X-Drive-Cost")
+        let previous: Any = charge.cost.map { Int64(($0 * 100).rounded()) as Any } ?? NSNull()
+        patch.httpBody = try JSONSerialization.data(withJSONObject: [
+            "chargeID": id, "startMicros": Int64((charge.start.timeIntervalSince1970 * 1_000_000).rounded()),
+            "previousCents": previous, "totalCents": cents
+        ])
+        return patch
+    }
+
+    func saveCost(_ charge: Charge, cents: Int, token: String?) async throws {
+        let patch = try costRequest(charge, cents: cents, token: token)
+        try await perform(patch) { _, response in try confirmCost(response) }
+    }
+
+    func confirmCost(_ response: URLResponse) throws {
+        guard let http = response as? HTTPURLResponse, http.url == url else { throw CostFailure.unconfirmed }
+        switch http.statusCode {
+        case 204: return
+        case 409: throw CostFailure.conflict
+        case 302, 401, 403: throw CostFailure.signIn
+        case 400, 404, 405: throw CostFailure.unavailable
+        default: throw CostFailure.unconfirmed
+        }
+    }
+
+    func route(tripID: Int, token: String?) async throws -> [TrackPoint] {
+        try await perform(request(token: token, tripID: tripID)) { bytes, response in
+            try await decodeRoute(bytes, response: response, tripID: tripID)
+        }
+    }
+
+    func lastPosition(token: String?) async throws -> TrackPoint? {
+        guard let token else { throw ReadFailure.signIn }
+        let dashboard = try Reader(address: host, source: .standard)
+        return try await dashboard.perform(dashboard.request(token: token), decode: dashboard.decodePosition)
+    }
+
+    private func perform<Value>(_ request: URLRequest,
+                                decode: (URLSession.AsyncBytes, URLResponse) async throws -> Value) async throws -> Value {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
@@ -56,7 +133,12 @@ struct Reader: Sendable {
         defer { session.invalidateAndCancel() }
         do {
             let (bytes, response) = try await session.bytes(for: request)
-            return try await decode(bytes, response: response)
+            return try await decode(bytes, response)
+        } catch let failure as CostFailure {
+            throw failure
+        } catch where request.httpMethod == "PATCH" {
+            // A dropped response does not establish whether the database committed the update.
+            throw CostFailure.unconfirmed
         } catch let failure as ReadFailure {
             throw failure
         } catch let error as URLError {
@@ -72,9 +154,9 @@ struct Reader: Sendable {
         }
     }
 
-    func decode<Body: AsyncSequence>(_ body: Body, response: URLResponse) async throws -> Snapshot
-    where Body.Element == UInt8 {
-        guard let http = response as? HTTPURLResponse, http.url == url else { throw ReadFailure.unsupported }
+    private func read<Body: AsyncSequence>(_ body: Body, response: URLResponse, expected: URL,
+                                           type: String, limit: Int) async throws -> Data where Body.Element == UInt8 {
+        guard let http = response as? HTTPURLResponse, http.url == expected else { throw ReadFailure.unsupported }
         switch http.statusCode {
         case 200: break
         case 401, 403: throw ReadFailure.signIn
@@ -88,13 +170,50 @@ struct Reader: Sendable {
         case 300..<500: throw ReadFailure.unsupported
         default: throw ReadFailure.unavailable
         }
-        let limit = source == .standard ? 1_048_576 : 32_768
-        guard http.mimeType == contentType, http.expectedContentLength <= limit else { throw ReadFailure.unsupported }
+        guard http.mimeType == type, http.expectedContentLength <= limit else { throw ReadFailure.unsupported }
         var data = Data()
         for try await byte in body {
             guard data.count < limit else { throw ReadFailure.unsupported }
             data.append(byte)
         }
+        return data
+    }
+
+    func decodeRoute<Body: AsyncSequence>(_ body: Body, response: URLResponse, tripID: Int) async throws -> [TrackPoint]
+    where Body.Element == UInt8 {
+        let data = try await read(body, response: response, expected: routeURL(tripID),
+                                  type: "application/xml", limit: 16 * 1_048_576)
+        return try GPX().parse(data)
+    }
+
+    func decode<Body: AsyncSequence>(_ body: Body, response: URLResponse) async throws -> Snapshot
+    where Body.Element == UInt8 {
+        var result = try snapshot(await read(body, response: response, expected: url, type: contentType,
+                                             limit: source == .standard ? 1_048_576 : 32_768))
+        if source == .history, (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Drive-Cost") == "CAD" {
+            result.editCosts = true
+        }
+        return result
+    }
+
+    func decodePosition<Body: AsyncSequence>(_ body: Body, response: URLResponse) async throws -> TrackPoint?
+    where Body.Element == UInt8 {
+        guard source == .standard else { throw ReadFailure.unsupported }
+        let data = try await read(body, response: response, expected: url, type: contentType, limit: 1_048_576)
+        _ = try snapshot(data) // Apply the same single-vehicle and dashboard checks before reading the hidden field.
+        let html = String(decoding: data, as: UTF8.self)
+        let inputs = html.matches(of: /<input\b[^<>]*\sid=["']position_[0-9]+["'][^<>]*>/)
+        guard inputs.count <= 1 else { throw ReadFailure.multipleVehicles }
+        guard let input = inputs.first,
+              let value = input.output.firstMatch(of: /\svalue=["']([^"']*)["']/) else { return nil }
+        let parts = value.1.split(separator: ",", omittingEmptySubsequences: false)
+        guard parts.count == 3 else { throw ReadFailure.unsupported }
+        if parts[0].isEmpty && parts[1].isEmpty { return nil }
+        guard let point = TrackPoint(lat: String(parts[0]), lon: String(parts[1])) else { throw ReadFailure.unsupported }
+        return point
+    }
+
+    private func snapshot(_ data: Data) throws -> Snapshot {
         do {
             return try source == .standard ? StandardDashboard.decode(data) : Snapshot.decode(data)
         } catch StandardDashboard.Failure.multipleVehicles {
@@ -102,6 +221,65 @@ struct Reader: Sendable {
         } catch {
             throw ReadFailure.unsupported
         }
+    }
+}
+
+private final class GPX: NSObject, XMLParserDelegate {
+    private var path: [String] = []
+    private var foundSegment = false
+    private var points: [TrackPoint] = []
+
+    func parse(_ data: Data) throws -> [TrackPoint] {
+        // TeslaMate emits UTF-8 without a DTD. Reject declarations before XMLParser can expand entities.
+        guard !data.contains(0), data.range(of: Data("<!".utf8)) == nil,
+              String(data: data, encoding: .utf8) != nil else { throw ReadFailure.unsupported }
+        let parser = XMLParser(data: data)
+        parser.shouldResolveExternalEntities = false
+        parser.externalEntityResolvingPolicy = .never
+        parser.delegate = self
+        guard parser.parse(), parser.parserError == nil, foundSegment, path.isEmpty else { throw ReadFailure.unsupported }
+        let limit = 2_048
+        guard points.count > limit, let first = points.first, let last = points.last else { return points }
+
+        // Keep the bend furthest from each bucket's chord, plus the actual endpoints.
+        var route = [first]
+        let width = Int(ceil(Double(points.count - 2) / Double(limit - 2)))
+        for start in stride(from: 1, to: points.count - 1, by: width) {
+            let end = min(start + width, points.count - 1)
+            let a = route[route.count - 1], b = points[end]
+            func area(_ p: TrackPoint) -> Double {
+                abs((p.latitude - a.latitude) * (b.longitude - a.longitude)
+                    - (p.longitude - a.longitude) * (b.latitude - a.latitude))
+            }
+            if let bend = points[start..<end].max(by: { area($0) < area($1) }) { route.append(bend) }
+        }
+        route.append(last)
+        return route
+    }
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                qualifiedName qName: String?, attributes: [String: String]) {
+        switch (path.last, elementName) {
+        case (nil, "gpx"), ("gpx", "trk"), ("trk", "name"), ("trkpt", "ele"), ("trkpt", "time"): break
+        case ("trk", "trkseg") where !foundSegment: foundSegment = true
+        case ("trkseg", "trkpt"):
+            guard let point = TrackPoint(lat: attributes["lat"], lon: attributes["lon"]) else {
+                parser.abortParsing()
+                return
+            }
+            points.append(point)
+        default: parser.abortParsing(); return
+        }
+        path.append(elementName)
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?,
+                qualifiedName qName: String?) {
+        path.removeLast()
+    }
+
+    func parser(_ parser: XMLParser, foundProcessingInstructionWithTarget target: String, data: String?) {
+        parser.abortParsing()
     }
 }
 

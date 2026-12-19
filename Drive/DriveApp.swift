@@ -38,60 +38,61 @@ struct RootView: View {
     @Bindable var store: DriveStore
     @State private var settings = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage("distanceUnit") private var distanceUnit = ""
+    @AppStorage("temperatureUnit") private var temperatureUnit = ""
+    @AppStorage("pressureUnit") private var pressureUnit = ""
+
+    @State private var section = SectionID.overview
+
+    private enum SectionID: String, CaseIterable {
+        case overview = "Overview", trips = "Trips", charging = "Charges", trends = "Trends"
+
+        var icon: String {
+            switch self {
+            case .overview: "car.fill"
+            case .trips: "road.lanes"
+            case .charging: "bolt.fill"
+            case .trends: "chart.xyaxis.line"
+            }
+        }
+    }
 
     var body: some View {
-        NavigationStack {
-            if let snapshot = store.reading, let time = store.checkedAt {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        notice
-                        if snapshot.week == nil && store.source == .standard {
-                            Landscape()
-                        }
-                        Dashboard(snapshot: snapshot, checkedAt: time)
-                    }
-                    .padding(.horizontal, 20)
-                }
-                .refreshable {
-                    if !store.isDemo { await store.refresh(interactive: true) }
-                }
-                .navigationTitle(store.isDemo ? "Demo data" : "Atrium Drive")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    if store.isDemo {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { store.disconnect() }
-                        }
-                    } else {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("Connection", systemImage: "gearshape") { settings = true }
-                                .disabled(store.busy)
-                        }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            if store.busy { ProgressView().accessibilityLabel("Refreshing") }
-                            else {
-                                Button("Refresh", systemImage: "arrow.clockwise") {
-                                    Task { await store.refresh(interactive: true) }
+        Group {
+            if let reading = store.reading, let time = store.checkedAt {
+                let snapshot = reading.displaying(distance: distanceUnit, temperature: temperatureUnit, pressure: pressureUnit)
+                TabView(selection: $section) {
+                    ForEach(SectionID.allCases, id: \.self) { page in
+                        NavigationStack {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    notice
+                                    content(page, snapshot, time)
                                 }
+                                .padding(.horizontal, 20)
+                                .padding(.bottom, 18)
                             }
+                            .refreshable {
+                                if !store.isDemo { await store.refresh(interactive: true) }
+                            }
+                            .navigationTitle(store.isDemo ? "Demo data" : page.rawValue)
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar { toolbar }
                         }
+                        .tabItem { Label(page.rawValue, systemImage: page.icon) }
+                        .tag(page)
                     }
                 }
             } else {
-                welcome
+                NavigationStack { welcome }
             }
         }
+        .environment(store)
+        .onChange(of: store.reading == nil) { _, disconnected in
+            if disconnected { section = .overview }
+        }
         .sheet(isPresented: $settings) {
-            if let connection = store.connection {
-                SettingsView(connection: connection, busy: store.busy, switchSource: { choice in
-                    settings = false
-                    Task { await store.refresh(switchingTo: choice) }
-                }, disconnect: {
-                    settings = false
-                    store.disconnect()
-                })
-                .coveredWhenInactive()
-            }
+            settingsView.coveredWhenInactive()
         }
         .sheet(isPresented: Binding(get: { store.signInURL != nil }, set: { if !$0 { store.signInURL = nil } })) {
             if let url = store.signInURL {
@@ -114,13 +115,103 @@ struct RootView: View {
         }
     }
 
+    @ViewBuilder private func content(_ page: SectionID, _ snapshot: Snapshot, _ checked: Date) -> some View {
+        if page == .overview {
+            Dashboard(snapshot: snapshot, checkedAt: checked)
+            if store.isDemo || store.connection?.validToken != nil {
+                TripMapView(trip: nil)
+            }
+            if store.source == .standard && !store.isDemo {
+                enableHistory
+            }
+            if let vehicle = snapshot.vehicle {
+                VehicleDetails(snapshot: snapshot, vehicle: vehicle)
+            }
+            if let odometer = snapshot.odometer {
+                OdometerDetails(snapshot: snapshot, reading: odometer)
+            }
+            if let trip = snapshot.trips?.first, let distance = snapshot.tripDistance(trip) {
+                Divider()
+                latest("Last trip", trip.start, distance, snapshot, .trip(trip))
+            }
+            if let charge = snapshot.charges?.first, let energy = charge.kWh {
+                latest("Last charge", charge.start, quantity(energy, unit: "kWh"), snapshot, .charge(charge))
+            }
+        } else if store.source == .standard && !store.isDemo {
+            ContentUnavailableView {
+                Label(page.rawValue, systemImage: page.icon)
+            } description: {
+                Text("Standard shows the current vehicle. Connect the history add-on to see recorded activity.")
+            } actions: {
+                enableHistory
+            }
+            .padding(.top, 48)
+        } else if snapshot.week == nil {
+            ContentUnavailableView("History unavailable", systemImage: "wifi.slash",
+                                   description: Text("Only the last battery reading is stored offline."))
+        } else if page == .trends {
+            Trends(snapshot: snapshot)
+        } else {
+            History(snapshot: snapshot, charging: page == .charging)
+        }
+    }
+
+    private var enableHistory: some View {
+        Button {
+            Task { await store.refresh(switchingTo: .history) }
+        } label: {
+            Label("Use history add-on", systemImage: "chart.bar")
+                .frame(minHeight: 44)
+        }
+        .disabled(store.busy)
+    }
+
+    private func latest(_ title: String, _ date: Date, _ value: String, _ snapshot: Snapshot, _ entry: HistoryDetail.Entry) -> some View {
+        NavigationLink { HistoryDetail(snapshot: snapshot, entry: entry) } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.headline)
+                    Text(date.formatted(Date.FormatStyle(timeZone: snapshot.timeZone).month(.abbreviated).day().hour().minute()))
+                        .font(.subheadline).foregroundStyle(Color.detailText)
+                }
+                Spacer()
+                Text(value).fontWeight(.medium).monospacedDigit()
+                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(Color.detailText)
+            }
+            .padding(.vertical, 6)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button("Settings", systemImage: "gearshape") { settings = true }
+                .disabled(store.busy)
+        }
+        if store.isDemo {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { store.disconnect() }
+            }
+        } else {
+            ToolbarItem(placement: .topBarTrailing) {
+                if store.busy { ProgressView().accessibilityLabel("Refreshing") }
+                else {
+                    Button("Refresh", systemImage: "arrow.clockwise") {
+                        Task { await store.refresh(interactive: true) }
+                    }
+                }
+            }
+        }
+    }
+
     private var welcome: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 Landscape()
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Atrium Drive").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                    Text("A read-only view of your TeslaMate data.").foregroundStyle(Color.detailText)
+                    Text("Your vehicle, trips and charging history in TeslaMate.").foregroundStyle(Color.detailText)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -148,8 +239,8 @@ struct RootView: View {
                     if typeSize.isAccessibilitySize { picker.pickerStyle(.menu) }
                     else { picker.pickerStyle(.segmented) }
                     Text(store.source == .history
-                         ? "Adds trips, charging sessions and weekly totals. Requires the server add-on."
-                         : "Battery, range and charging status from your existing dashboard.")
+                         ? "Trips, charges, maps and trends with the optional server add-on."
+                         : "Current battery, range and vehicle details from TeslaMate.")
                         .font(.subheadline).foregroundStyle(Color.detailText)
                 }
 
@@ -204,45 +295,62 @@ private struct Landscape: View {
     }
 }
 
-private struct SettingsView: View {
-    let connection: Connection
-    let busy: Bool
-    let switchSource: (Source) -> Void
-    let disconnect: () -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
+private extension RootView {
+    var settingsView: some View {
         NavigationStack {
             Form {
-                Section {
-                    LabeledContent("Server", value: connection.host)
-                    LabeledContent("Source", value: connection.source == .history ? "History add-on" : "Standard")
-                    if let checked = connection.checkedAt {
-                        LabeledContent("Last checked", value: checked.formatted(date: .abbreviated, time: .shortened))
+                Section("Display units") {
+                    Picker("Distance", selection: $distanceUnit) {
+                        Text("TeslaMate").tag("")
+                        Text("km").tag("km")
+                        Text("mi").tag("mi")
+                    }
+                    Picker("Temperature", selection: $temperatureUnit) {
+                        Text("TeslaMate").tag("")
+                        Text("°C").tag("C")
+                        Text("°F").tag("F")
+                    }
+                    Picker("Tire pressure", selection: $pressureUnit) {
+                        Text("TeslaMate").tag("")
+                        Text("bar").tag("bar")
+                        Text("psi").tag("psi")
                     }
                 }
-                Section {
+                if let connection = store.connection {
                     let history = connection.source == .history
-                    Button(history ? "Use Standard" : "Use history add-on") {
-                        switchSource(history ? .standard : .history)
+                    Section {
+                        LabeledContent("Server", value: connection.host)
+                        LabeledContent("Source", value: history ? "History add-on" : "Standard")
+                        if let checked = connection.checkedAt {
+                            LabeledContent("Last checked", value: checked.formatted(date: .abbreviated, time: .shortened))
+                        }
+                        Button(history ? "Use Standard" : "Use history add-on") {
+                            settings = false
+                            Task { await store.refresh(switchingTo: history ? .standard : .history) }
+                        }
+                        .disabled(store.busy)
+                    } header: {
+                        Text("Connection")
+                    } footer: {
+                        Text(history
+                             ? "Standard reads only the TeslaMate dashboard."
+                             : "Requires the optional service on this server. If it’s unavailable, you’ll stay on Standard.")
                     }
-                    .disabled(busy)
-                } footer: {
-                    Text(connection.source == .history
-                         ? "Standard reads only the TeslaMate dashboard."
-                         : "Requires the optional service on this server. If it’s unavailable, you’ll stay on Standard.")
-                }
-                Section {
-                    Button("Disconnect", role: .destructive, action: disconnect)
-                        .disabled(busy)
-                } footer: {
-                    Text("Removes the saved session and last reading from this iPhone.")
+                    Section {
+                        Button("Disconnect", role: .destructive) {
+                            settings = false
+                            store.disconnect()
+                        }
+                        .disabled(store.busy)
+                    } footer: {
+                        Text("Removes the saved session and last reading from this iPhone.")
+                    }
                 }
             }
-            .navigationTitle("Connection").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") { settings = false }
                 }
             }
         }

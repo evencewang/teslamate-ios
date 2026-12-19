@@ -1,0 +1,256 @@
+import Charts
+import SwiftUI
+
+struct Trends: View {
+    let snapshot: Snapshot
+    @State private var metric = Metric.distance
+    @State private var showDays = false
+    @State private var selection: Date?
+    @Environment(\.dynamicTypeSize) private var size
+    @ScaledMetric private var chartHeight = 185.0
+
+    private enum Metric: String, CaseIterable {
+        case distance = "Distance"
+        case charging = "Energy added"
+        case usage = "Est. consumption"
+        case range = "Est. full range"
+        case cost = "Known cost"
+
+        var hasDays: Bool { self == .distance || self == .charging }
+        var isRate: Bool { self == .usage || self == .range }
+    }
+
+    private struct Point {
+        let date: Date
+        let label: String
+        let amount: Double?
+        let segment: Int
+    }
+
+    private var hasMonths: Bool { snapshot.months?.isEmpty == false }
+    private var daily: Bool { metric.hasDays && (showDays || !hasMonths) }
+    private var format: Date.FormatStyle { Date.FormatStyle(timeZone: snapshot.timeZone) }
+
+    var body: some View {
+        let points = samples()
+        VStack(alignment: .leading, spacing: 18) {
+            if !hasMonths {
+                Text("Update the history add-on to see monthly trends.")
+                    .font(.subheadline).foregroundStyle(Color.detailText)
+            }
+            if let point = points.first(where: { $0.date == selection }) ?? points.last {
+                controls
+                reading(point, in: points)
+                if points.contains(where: { $0.amount != nil }) {
+                    chart(points, selected: point)
+                }
+                explanation(point)
+                summary(daily ? nil : snapshot.months?.first { $0.month == point.date })
+            } else {
+                Text("No readings available.").foregroundStyle(Color.detailText)
+                summary(nil)
+            }
+        }
+        .padding(.vertical, 12)
+        .onChange(of: daily) { selection = nil }
+        .onChange(of: hasMonths) { if !hasMonths { metric = .distance } }
+    }
+
+    private var controls: some View {
+        let metrics = Picker("Metric", selection: $metric) {
+            ForEach(Metric.allCases.filter { hasMonths || $0.hasDays }, id: \.self) { option in
+                Text(option.rawValue).tag(option)
+            }
+        }
+        .pickerStyle(.menu).accessibilityIdentifier("trend-metric")
+        let intervals = Picker("Period", selection: $showDays) {
+            Text("12 months").tag(false)
+            Text("7 days").tag(true)
+        }
+        let period = Group {
+            if hasMonths && metric.hasDays && snapshot.week?.isEmpty == false {
+                if size.isAccessibilitySize {
+                    intervals.pickerStyle(.menu)
+                } else {
+                    intervals.pickerStyle(.segmented)
+                }
+            }
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack { metrics.fixedSize(); Spacer(); period.fixedSize() }
+            VStack(alignment: .leading, spacing: 4) { metrics; period }
+        }
+    }
+
+    private func amount(_ month: Month) -> Double? {
+        switch metric {
+        case .distance: snapshot.distance(month.km)
+        case .charging: month.addedKWh
+        case .usage: month.consumptionWhKm.map { $0 * (snapshot.unit == "mi" ? 1.609344 : 1) }
+        case .range: snapshot.distance(month.projectedRangeKm)
+        case .cost: month.priced > 0 ? month.cost : nil
+        }
+    }
+
+    private func display(_ amount: Double?) -> String {
+        guard let amount else { return "No reading" }
+        switch metric {
+        case .distance, .range: return quantity(amount, unit: snapshot.unit, precision: daily ? 1 : 0)
+        case .charging: return quantity(amount, unit: "kWh")
+        case .usage: return quantity(amount, unit: "Wh/\(snapshot.unit)", precision: 0)
+        case .cost: return snapshot.editCosts == true ? cad(amount) : amount.formatted(.number.precision(.fractionLength(2)))
+        }
+    }
+
+    private func samples() -> [Point] {
+        guard let end = daily ? snapshot.week?.last?.day : snapshot.months?.last?.month else { return [] }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = snapshot.timeZone
+        let component: Calendar.Component = daily ? .day : .month
+        let style = daily ? format.weekday(.abbreviated).month(.abbreviated).day() : format.month(.abbreviated).year()
+        var segment = 0
+        return (daily ? -6...0 : -11...0).compactMap { offset in
+            guard let date = calendar.date(byAdding: component, value: offset, to: end) else { return nil }
+            let value: Double?
+            if daily {
+                let day = snapshot.week?.first { $0.day == date }
+                value = metric == .charging ? day?.kWh : snapshot.distance(day?.km)
+            } else {
+                value = snapshot.months?.first { $0.month == date }.flatMap(amount)
+            }
+            // A missing observation breaks the line, even if both neighboring months have data.
+            if value == nil { segment += 1 }
+            return Point(date: date, label: date.formatted(style), amount: value, segment: segment)
+        }
+    }
+
+    private func reading(_ point: Point, in points: [Point]) -> some View {
+        let value = Text(display(point.amount)).font(.title.weight(.semibold)).monospacedDigit()
+        let date = Picker(daily ? "Day" : "Month", selection: Binding(
+            get: { point.date }, set: { selection = $0 }
+        )) {
+            ForEach(points.reversed(), id: \.date) { entry in Text(entry.label).tag(entry.date) }
+        }
+        .pickerStyle(.menu).accessibilityIdentifier("trend-date")
+        return VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) { value.fixedSize(); Spacer(); date.fixedSize() }
+                VStack(alignment: .leading, spacing: 0) { value; date }
+            }
+            if let previous = points.last(where: { $0.date < point.date }), previous.amount != nil {
+                Text("\(previous.label) · \(display(previous.amount))")
+                    .font(.subheadline).foregroundStyle(Color.detailText)
+            }
+        }
+    }
+
+    private func chart(_ points: [Point], selected: Point) -> some View {
+        let step = size.isAccessibilitySize ? 3 : daily ? 1 : 2
+        let labels = points.indices.filter { ($0 - points.count + 1) % step == 0 }.map { points[$0].label }
+        return Chart(points, id: \.date) { point in
+            if let value = point.amount {
+                let x = PlottableValue.value(daily ? "Day" : "Month", point.label)
+                let y = PlottableValue.value(metric.rawValue, value)
+                let active = selected.date == point.date
+                if metric.isRate || value == 0 {
+                    if metric.isRate {
+                        LineMark(x: x, y: y, series: .value("Segment", point.segment))
+                            .foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                    }
+                    PointMark(x: x, y: y).symbolSize(active ? 90 : 28)
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityLabel(point.label).accessibilityValue(display(value))
+                        .accessibilityIdentifier(daily ? "daily-reading" : "monthly-reading")
+                } else {
+                    BarMark(x: x, y: y, width: .ratio(0.68)).cornerRadius(3)
+                        .foregroundStyle(Color.accentColor.opacity(active ? 1 : 0.45))
+                        .accessibilityLabel(point.label).accessibilityValue(display(value))
+                        .accessibilityIdentifier(daily ? "daily-reading" : "monthly-reading")
+                }
+            }
+        }
+        .chartXScale(domain: points.map(\.label))
+        .chartYScale(domain: .automatic(includesZero: !metric.isRate))
+        .chartXAxis {
+            AxisMarks(values: labels) { axis in
+                if let label = axis.as(String.self), let point = points.first(where: { $0.label == label }) {
+                    AxisValueLabel {
+                        Text(point.date.formatted(daily ? format.weekday(.abbreviated) : format.month(.abbreviated)))
+                            .foregroundStyle(Color.detailText)
+                    }
+                }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) {
+                AxisGridLine()
+                AxisValueLabel().foregroundStyle(Color.detailText)
+            }
+        }
+        .chartGesture { proxy in
+            SpatialTapGesture().onEnded { tap in
+                let label = proxy.value(atX: tap.location.x, as: String.self)
+                if let tapped = points.first(where: { $0.label == label }) { selection = tapped.date }
+            }
+        }
+        .frame(height: min(290, chartHeight))
+    }
+
+    @ViewBuilder private func explanation(_ point: Point) -> some View {
+        Group {
+            switch metric {
+            case .range: Text("Estimated range at 100% from completed charges ending at 50% or higher.")
+            case .usage: Text("Estimated from trips with recorded distance and energy use.")
+            case .cost: Text("Only charges with a recorded cost are included.")
+            case .charging:
+                if !daily, let used = snapshot.months?.first(where: { $0.month == point.date })?.usedKWh {
+                    Text("Est. grid energy · \(quantity(used, unit: "kWh"))")
+                }
+            case .distance: EmptyView()
+            }
+        }
+        .font(.footnote).foregroundStyle(Color.detailText)
+    }
+
+    @ViewBuilder private func summary(_ month: Month?) -> some View {
+        if let month {
+            statistics(month.month.formatted(format.month(.wide).year()), trips: month.trips, charges: month.charges,
+                       km: month.km, added: month.addedKWh, cost: month.cost, priced: month.priced)
+        }
+        if let totals = snapshot.totals {
+            statistics("All time", trips: totals.trips, charges: totals.charges, km: totals.km,
+                       added: totals.addedKWh, cost: totals.cost, priced: totals.priced)
+            if let start = totals.since {
+                Text("Since \(start.formatted(format.month(.abbreviated).day().year()))")
+                    .font(.footnote).foregroundStyle(Color.detailText)
+            }
+        }
+    }
+
+    private func statistics(_ title: String, trips: Int, charges: Int, km: Double?, added: Double?,
+                            cost: Double?, priced: Int) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider().padding(.bottom, 6)
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            stat("Trips", trips.formatted())
+            if let distance = snapshot.distance(km) { stat("Distance", quantity(distance, unit: snapshot.unit)) }
+            stat("Charges", charges.formatted())
+            if let added { stat("Energy added", quantity(added, unit: "kWh")) }
+            if priced > 0, let cost {
+                stat("Known cost", snapshot.editCosts == true ? cad(cost) : cost.formatted(.number.precision(.fractionLength(2))))
+            }
+            if charges > 0 { stat("Priced charges", "\(priced.formatted()) of \(charges.formatted())") }
+        }
+        .font(.subheadline)
+    }
+
+    private func stat(_ title: String, _ reading: String) -> some View {
+        let label = Text(title).foregroundStyle(Color.detailText)
+        let value = Text(reading).fontWeight(.medium).monospacedDigit().foregroundStyle(.primary)
+        return ViewThatFits(in: .horizontal) {
+            LabeledContent { value.fixedSize() } label: { label.fixedSize() }
+            VStack(alignment: .leading, spacing: 2) { label; value }
+        }
+        .accessibilityElement(children: .ignore).accessibilityLabel(title).accessibilityValue(reading)
+    }
+}

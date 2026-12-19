@@ -16,5 +16,6 @@ xcuserdata/
 *.local.xcconfig
 Server/drive
 Server/drive-password
+Server/cost-password
 Server/secrets/
 Private/

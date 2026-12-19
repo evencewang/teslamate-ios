@@ -42,13 +42,36 @@ struct Dashboard: View {
                 }
             }
 
-            if snapshot.week != nil || snapshot.trips != nil || snapshot.charges != nil {
+            if let week = snapshot.week, !week.isEmpty {
+                let km = week.compactMap(\.km)
+                let energy = week.compactMap(\.kWh)
                 Divider()
-                History(snapshot: snapshot)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Last 7 days").font(.headline).accessibilityAddTraits(.isHeader)
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            weekly("Driven", snapshot.distance(km.count == week.count ? km.reduce(0,+) : nil), snapshot.unit).fixedSize()
+                            Spacer(minLength: 20)
+                            weekly("Energy added", energy.count == week.count ? energy.reduce(0,+) : nil, "kWh").fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 12) {
+                            weekly("Driven", snapshot.distance(km.count == week.count ? km.reduce(0,+) : nil), snapshot.unit)
+                            weekly("Energy added", energy.count == week.count ? energy.reduce(0,+) : nil, "kWh")
+                        }
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 12)
+    }
+
+    private func weekly(_ label: String, _ number: Double?, _ unit: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.subheadline).foregroundStyle(Color.detailText)
+            Text(quantity(number, unit: unit)).font(.title2.weight(.medium)).monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private var state: some View {
@@ -137,13 +160,140 @@ struct Dashboard: View {
 }
 
 extension Snapshot {
+    func displaying(distance: String, temperature: String, pressure: String) -> Snapshot {
+        var result = self
+        if distance == "km" || distance == "mi" { result.unit = distance }
+        if temperature == "C" || temperature == "F" {
+            // Trips can have outside temperatures before a full vehicle sample is available.
+            if result.vehicle == nil, trips != nil || charges != nil { result.vehicle = Vehicle() }
+            result.vehicle?.temperatureUnit = temperature
+        }
+        if pressure == "bar" || pressure == "psi" { result.vehicle?.pressureUnit = pressure }
+        return result
+    }
+
     func distance(_ km: Double?) -> Double? {
         guard unit == "mi", let km else { return km }
         return Measurement(value: km, unit: UnitLength.kilometers).converted(to: .miles).value
+    }
+
+    func temperature(_ celsius: Double) -> String {
+        let degrees = Measurement(value: celsius, unit: UnitTemperature.celsius)
+        let reading = vehicle?.temperatureUnit == "F" ? degrees.converted(to: .fahrenheit) : degrees
+        return quantity(reading.value, unit: reading.unit.symbol)
+    }
+}
+
+extension Vehicle {
+    func pressure(_ left: Double?, _ right: Double?) -> String? {
+        guard left != nil || right != nil else { return nil }
+        let psi = pressureUnit == "psi"
+        func tire(_ bar: Double?) -> String {
+            guard let bar else { return "—" }
+            let pressure = Measurement(value: bar, unit: UnitPressure.bars)
+            let value = psi ? pressure.converted(to: .poundsForcePerSquareInch).value : bar
+            return value.formatted(.number.precision(.fractionLength(psi ? 1 : 2)))
+        }
+        return tire(left) + " / " + tire(right) + (psi ? " psi" : " bar")
     }
 }
 
 func quantity(_ value: Double?, unit: String, precision: Int = 1) -> String {
     guard let value else { return "Unavailable" }
     return value.formatted(.number.precision(.fractionLength(0...precision))) + " " + unit
+}
+
+func metricRow(_ title: String, _ reading: String) -> some View {
+    let label = Text(title).foregroundStyle(Color.detailText)
+    let value = Text(reading).fontWeight(.medium).monospacedDigit().foregroundStyle(.primary)
+    return ViewThatFits(in: .horizontal) {
+        LabeledContent { value.fixedSize() } label: { label.fixedSize() }
+        VStack(alignment: .leading, spacing: 3) { label; value }
+    }
+    .accessibilityElement(children: .ignore).accessibilityLabel(title).accessibilityValue(reading)
+}
+
+struct VehicleDetails: View {
+    let snapshot: Snapshot
+    let vehicle: Vehicle
+
+    var body: some View {
+        let rows = metrics
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 9) {
+                Divider().padding(.bottom, 6)
+                Text("Vehicle").font(.headline).accessibilityAddTraits(.isHeader)
+                if let time = vehicle.sampledAt {
+                    Text(time.formatted(Date.FormatStyle(timeZone: snapshot.timeZone).month(.abbreviated).day().hour().minute()))
+                        .font(.footnote).foregroundStyle(Color.detailText)
+                }
+                ForEach(rows, id: \.label) { row in
+                    metricRow(row.label, row.value)
+                }
+            }
+            .font(.subheadline)
+        }
+    }
+
+    private var metrics: [(label: String, value: String)] {
+        let range = snapshot.rangeKind == "Estimated" ? nil : vehicle.estimatedRangeKm
+        let speedUnit = snapshot.unit == "mi" ? "mph" : "km/h"
+        let finish = Date.FormatStyle(timeZone: snapshot.timeZone).month(.abbreviated).day().hour().minute()
+        let rows: [(String, String?)] = [
+            ("Estimated range", snapshot.distance(range).map { quantity($0, unit: snapshot.unit, precision: 0) }),
+            ("Speed", snapshot.distance(vehicle.speedKmH).map { quantity($0, unit: speedUnit, precision: 0) }),
+            ("Charge limit", vehicle.chargeLimit.map { "\($0)%" }),
+            ("Expected finish", vehicle.finishAt?.formatted(finish)),
+            ("Charge cable", vehicle.pluggedIn.map { $0 ? "Connected" : "Disconnected" }),
+            ("Doors", vehicle.locked.map { $0 ? "Locked" : "Unlocked" }),
+            ("Cabin", vehicle.insideC.map(snapshot.temperature)),
+            ("Outside", vehicle.outsideC.map(snapshot.temperature)),
+            ("Odometer", snapshot.odometer == nil ? snapshot.distance(vehicle.odometerKm).map { quantity($0, unit: snapshot.unit, precision: 0) } : nil),
+            ("Software", vehicle.version),
+            ("Front tires · L / R", vehicle.pressure(vehicle.frontLeftBar, vehicle.frontRightBar)),
+            ("Rear tires · L / R", vehicle.pressure(vehicle.rearLeftBar, vehicle.rearRightBar))
+        ]
+        return rows.compactMap { label, value in value.map { (label, $0) } }
+    }
+}
+
+struct OdometerDetails: View {
+    let snapshot: Snapshot
+    let reading: Odometer
+
+    var body: some View {
+        let date = Date.FormatStyle(timeZone: snapshot.timeZone).month(.abbreviated).day().year()
+        VStack(alignment: .leading, spacing: 9) {
+            Divider().padding(.bottom, 6)
+            Text("Odometer").font(.headline).accessibilityAddTraits(.isHeader)
+            Text(reading.latestAt.formatted(date.hour().minute()))
+                .font(.footnote).foregroundStyle(Color.detailText)
+            line("Latest reading", reading.latestKm)
+            line("First logged · " + reading.firstAt.formatted(date), reading.firstKm)
+            if reading.latestAt > reading.firstAt {
+                line("Since logging began", reading.increase)
+                line("Logged trips", reading.loggedKm)
+                line("Gap", reading.gap)
+                if reading.estimatedTrips > 0 {
+                    line("Est. distance in gaps", reading.estimatedKm)
+                    Text("Estimated from readings before and after each missing distance. Logged trips exclude these estimates.")
+                        .font(.footnote).foregroundStyle(Color.detailText)
+                }
+                if reading.missingTrips > reading.estimatedTrips {
+                    Text("Some trips lack enough readings for an estimate.")
+                        .font(.footnote).foregroundStyle(Color.detailText)
+                }
+                if reading.gap < -0.01 {
+                    Text("Logged trips exceed the odometer change. Check for overlapping records.")
+                        .font(.footnote).foregroundStyle(Color.detailText)
+                }
+            }
+        }
+        .font(.subheadline)
+    }
+
+    private func line(_ title: String, _ km: Double) -> some View {
+        let amount = quantity(snapshot.distance(abs(km) < 0.005 ? 0 : km), unit: snapshot.unit, precision: 2)
+        return metricRow(title, amount)
+    }
 }

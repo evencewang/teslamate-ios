@@ -2,12 +2,13 @@ import XCTest
 @testable import Drive
 
 final class StandardDashboardTests: XCTestCase {
-    private func card(_ rows: String) -> String {
+    private func card(_ rows: String, icons: String = "") -> String {
         """
         <div class="car card">
           <input id="position_1" value="private-placeholder" disabled>
           <div class="card-content">
             <p class="title"><span data-tooltip="private-placeholder">private-placeholder</span></p>
+            <div class="icons ml-5">\(icons)</div>
             <table class="table is-narrow is-fullwidth thead-transparent">
               <thead><tr><th></th><th></th></tr></thead>
               <tbody style="font-variant-numeric: tabular-nums;">\(rows)</tbody>
@@ -29,7 +30,8 @@ final class StandardDashboardTests: XCTestCase {
             <tr><td>Version</td><td>private-placeholder</td></tr>
             """)
         let result = try StandardDashboard.decode(Data(page.utf8))
-        XCTAssertEqual(result, Snapshot(unit: "mi", state: "asleep", battery: 63, rangeKm: 200.5 * 1.609344))
+        XCTAssertEqual(result, Snapshot(unit: "mi", state: "asleep", battery: 63, rangeKm: 200.5 * 1.609344,
+                                        vehicle: Vehicle(estimatedRangeKm: 187.4 * 1.609344)))
     }
 
     func testChargingDefaultsAndMeasurements() throws {
@@ -39,10 +41,62 @@ final class StandardDashboardTests: XCTestCase {
             <tr><td>Charger Power</td><td>11 kW</td></tr>
             <tr><td>Charged</td><td>4.25 kWh</td></tr>
             <tr><td>State of Charge</td><td>50%</td></tr>
+            <tr><td>Charge Limit</td><td>80%</td></tr>
+            <tr><td>Expected Finish Time</td><td>
+                <span id="expected_finish_time_1" data-date="2030-01-01T00:00:00.000000Z"></span>
+            </td></tr>
+            """, icons: """
+                <span class="mdi mdi-lock"></span><span class="mdi mdi-power-plug"></span>
             """)
         XCTAssertEqual(try StandardDashboard.decode(Data(page.utf8)),
                        Snapshot(unit: "km", state: "charging", battery: 50, rangeKm: 209.3,
-                                rangeKind: "Ideal", powerKW: 11, addedKWh: 4.25))
+                                rangeKind: "Ideal", powerKW: 11, addedKWh: 4.25,
+                                vehicle: Vehicle(chargeLimit: 80, locked: true, pluggedIn: true,
+                                                 finishAt: Date(timeIntervalSince1970: 1_893_456_000))))
+    }
+
+    func testDrivingConvertsUnitsAndKeepsOnlyNumericRelease() throws {
+        let page = card("""
+            <tr><td>Status</td><td>driving</td></tr>
+            <tr><td>Speed</td><td>55&nbsp;mph</td></tr>
+            <tr><td>Mileage</td><td>105200 mi</td></tr>
+            <tr><td>Outside Temperature</td><td>14 °F</td></tr>
+            <tr><td>Inside Temperature</td><td>68&#160;°F</td></tr>
+            <tr><td>Version</td><td><a href="https://example.com/ignored">2025.8.11.2 a1b2c3</a></td></tr>
+            """, icons: #"<span class="mdi mdi-lock-open-variant"></span>"#)
+        let vehicle = Vehicle(odometerKm: 105200 * 1.609344, insideC: 20, outsideC: -10,
+                              temperatureUnit: "F", locked: false, speedKmH: 55 * 1.609344, version: "2025.8.11.2")
+        XCTAssertEqual(try StandardDashboard.decode(Data(page.utf8)),
+                       Snapshot(unit: "mi", state: "driving", vehicle: vehicle))
+    }
+
+    func testMetricReadingsAndMissingIcons() throws {
+        let page = card("""
+            <tr><td>Status</td><td>driving</td></tr>
+            <tr><td>Speed</td><td>90 km/h</td></tr>
+            <tr><td>Mileage</td><td>92050 km</td></tr>
+            <tr><td>Outside Temperature</td><td>-8.5 °C</td></tr>
+            """)
+        let vehicle = Vehicle(odometerKm: 92050, outsideC: -8.5, temperatureUnit: "C", speedKmH: 90)
+        XCTAssertEqual(try StandardDashboard.decode(Data(page.utf8)),
+                       Snapshot(unit: "km", state: "driving", vehicle: vehicle))
+    }
+
+    func testRejectsUnsafeVehicleFieldsAndAmbiguousIcons() throws {
+        let page = card("""
+            <tr><td>Status</td><td>charging</td></tr>
+            <tr><td>Speed</td><td>55 mph</td></tr>
+            <tr><td>Mileage</td><td>32000 rpm</td></tr>
+            <tr><td>Outside Temperature</td><td>600 °C</td></tr>
+            <tr><td>Inside Temperature</td><td>12</td></tr>
+            <tr><td>Version</td><td><a href="https://example.com/2025.2">private-placeholder</a></td></tr>
+            <tr><td>Charge Limit</td><td>101%</td></tr>
+            <tr><td>Expected Finish Time</td><td><span data-date="private-placeholder"></span></td></tr>
+            """, icons: """
+                <span class="mdi mdi-lock"></span><span class="mdi mdi-lock-open-variant"></span>
+                <span class="mdi mdi-power-plug-off"></span>
+            """)
+        XCTAssertEqual(try StandardDashboard.decode(Data(page.utf8)), Snapshot(unit: "km", state: "charging"))
     }
 
     func testUnavailableValuesRemainMissing() throws {

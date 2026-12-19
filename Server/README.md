@@ -1,8 +1,12 @@
 # Optional history add-on
 
-Atrium Drive can read a standard TeslaMate dashboard without this service. The add-on includes the time of the last battery reading, seven days of distance and energy added, the last 12 completed trips and the last 12 completed charging sessions. You can also use this endpoint independently of the iPhone app.
+Atrium Drive’s Standard mode works without this service. The add-on supplies vehicle readings, seven daily and 12 monthly summaries, all-time totals and up to 40 completed trips and 40 charging sessions. Other clients can use the endpoint independently of the iPhone app.
 
-The only request is `GET /mobile/v1/snapshot` with no query or body. It reads one PostgreSQL view. It never contacts Tesla. The response excludes vehicle identifiers, coordinates and addresses. Times and distances still reveal activity, so restrict access and keep response bodies out of logs.
+**Read-only by default.** The service accepts `GET /mobile/v1/snapshot` with no query or body. It reads one PostgreSQL view and never contacts Tesla. The response excludes VINs, vehicle names, coordinates and addresses. Session IDs, times, costs and distances still reveal activity. Restrict access and keep request and response bodies out of logs.
+
+[Optional CAD cost editing](#optional-cad-cost-editing) lets one approved Cloudflare Access user set the total for a completed charge. Grafana reads the same TeslaMate field. The reader stays read-only.
+
+**Maps use existing TeslaMate routes.** Opening a drive loads its track inline from `GET /drive/<id>/gpx`. Tapping **Vehicle location** requests the last position from `GET /?locale=en`. Both actions require an Access session. Keep these routes pointed at TeslaMate behind the same policy. The add-on gets no GPS column grants. See [map privacy](../README.md#maps) for how the app handles coordinates and OpenFreeMap tile requests.
 
 ## Reading the endpoint without the app
 
@@ -13,10 +17,21 @@ Any client authenticated to the same Access application can read the JSON snapsh
 | `state`, `battery`, `rangeKm`, `recordedAt` | Vehicle state, charge percentage, rated range in kilometers and when the battery was sampled |
 | `powerKW`, `addedKWh` | Charging power and energy added in the active session, when available |
 | `unit`, `zone` | Preferred distance display unit (`km` or `mi`) and server time zone. Distances in JSON are always kilometers. |
+| `vehicle` | Last full sample time (`sampledAt`), odometer, estimated range, temperatures, speed while driving and four tire pressures, where available. Values use km, km/h, °C and bar. `temperatureUnit` and `pressureUnit` specify display preferences. |
+| `odometer` | First and latest valid readings (`firstAt`, `firstKm`, `latestAt`, `latestKm`), measured trip distance (`loggedKm`), trips missing a distance (`missingTrips`) and the subset that could be estimated (`estimatedTrips`, `estimatedKm`). Includes streaming readings. |
 | `week[]` | Seven local days ending today, oldest first. Each `day` starts at local midnight. `km` and `kWh` count completed sessions by end date. |
-| `trips[]`, `charges[]` | Up to 12 of each, newest first. Each has `start` and `minutes`. Trips include `km`. Charges include `kWh` and battery percentages `from` and `to`. |
+| `months[]` | Twelve calendar months through the current month, oldest first. Includes counts, distance, energy added to the battery, estimated grid energy, known cost, estimated consumption and projected range. |
+| `totals` | All completed trips and charges, distance, energy added, known cost, priced session count and start of available history. |
+| `trips[]`, `charges[]` | Up to 12 of each, newest first by start time. Both include `id`, `start`, exact duration in `seconds`, rounded `minutes` and average outside temperature when available. Trips include measured `km` or optional `estimatedKm`, estimated energy, top speed, ascent and descent. Charges include battery percentages, energy added, estimated grid energy and cost. |
+| `earlierTrips[]`, `earlierCharges[]` | Up to 28 older entries of each kind. Append these to the corresponding first 12. The view omits both extensions if needed to fit the 32 KiB response limit. Older clients can keep using just the first 12. |
 
-Timestamps are Unix seconds and may include fractions. Missing measurements are `null`. A daily zero means no recorded distance or energy. The service cannot tell whether a car was plugged in between recorded charge sessions.
+Timestamps are Unix seconds and may include fractions. Days and months use local completion dates. Aggregates cover all qualifying activity, even when the detail lists are shorter. Missing measurements are `null`. Zero distance or energy can mean no recorded activity. The service cannot tell whether the car was plugged in between charging sessions.
+
+- **Vehicle readings** can predate the battery reading. Use `vehicle.sampledAt` for pressures and other vehicle details, and `recordedAt` for the battery.
+- **Odometer gap** is `latestKm - firstKm - loggedKm`. Only completed trips entirely between the two readings count toward `loggedKm`. For missing distances the view linearly interpolates the odometer at each trip endpoint between known readings. It skips resets, conflicting readings and unbounded intervals. Estimates remain separate from measured totals and never change the trip records.
+- **Energy and consumption** are estimates. Trip energy uses the drop in preferred range (ideal or rated) times the car’s efficiency factor. Monthly `consumptionWhKm` divides estimated energy by distance only for trips with usable energy estimates.
+- **Projected full range** uses completed charges ending between 50% and 100% with a positive preferred range. The view divides the sum of ending ranges by the sum of ending percentages and multiplies by 100. This projection cannot measure battery health.
+- **Known cost** sums recorded amounts, including zero. Compare `priced` with `charges` for coverage. If no charges have prices, cost is `null`. The service neither infers nor converts currencies.
 
 ## Before you start
 
@@ -25,9 +40,9 @@ Timestamps are Unix seconds and may include fractions. Missing measurements are 
 - Have two existing private Docker networks. One reaches PostgreSQL on port 5432. The other reaches the Cloudflare Tunnel connector and allows outbound HTTPS to fetch Cloudflare’s signing keys. The default database connection uses no TLS and is intended for an isolated network on the same host.
 - Keep the entire HTTPS hostname behind a Cloudflare Access self-hosted application with a restrictive allow policy, email one-time PIN and [tunnel JWT validation](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/origin-parameters/#access). The app supports this sign-in flow. The service checks the same issuer and application audience again.
 
-## 1. Create the reader once
+## Prepare the shell
 
-Run these commands from this repository’s `Server` directory in a private Bash session. Replace the directory below with the existing TeslaMate Compose directory. Keep the two projects separate. Stop on any error.
+Run these commands from this repository’s `Server` directory in a private Bash session. Replace the directory below with the existing TeslaMate Compose directory. Keep the two projects separate. Use SQL files from the same release. Stop on any error.
 
 ```bash
 set +x
@@ -39,12 +54,47 @@ tm_psql() (
   docker compose exec -T database psql -X -v ON_ERROR_STOP=1 "$@"
 )
 tm_admin() { tm_psql -U teslamate -d teslamate "$@"; }
-
-sed -e '/^\\ir snapshot\.sql$/r snapshot.sql' \
-    -e '/^\\ir snapshot\.sql$/d' setup.sql | tm_admin
+tm_apply_view() {
+  test -r snapshot.sql
+  test -s snapshot.sql
+  test "$(grep -Fxc '\ir snapshot.sql' "$1")" = 1
+  sed -e '/^\\ir snapshot\.sql$/r snapshot.sql' \
+      -e '/^\\ir snapshot\.sql$/d' "$1" | tm_admin
+}
 ```
 
-This expands the include on the host. The transaction creates a non-login view owner with selected column grants and a separate reader with access to the view. Existing roles or a conflicting schema cause setup to stop.
+The helper expands the single `snapshot.sql` include on the host. Choose **one** path below. For a new installation, [create the reader](#1-create-the-reader-once).
+
+## Upgrade an existing installation
+
+Check that you have a private, restorable backup first. Keep your current `.env`, `drive-password`, running service and Access configuration. Use the [shell helpers](#prepare-the-shell) to apply the updated view and verify the response as the reader. The check prints only a pass flag.
+
+```bash
+tm_apply_view upgrade.sql
+tm_admin -qAt -c "
+  BEGIN READ ONLY;
+  SET LOCAL ROLE drive_reader;
+  SELECT count(*) = 1 AND bool_and(
+    json_array_length(payload->'week') = 7
+    AND json_array_length(payload->'months') = 12
+    AND payload::jsonb ? 'odometer'
+    AND json_typeof(payload->'totals') = 'object'
+    AND octet_length(payload::text) <= 32768)
+  FROM atrium_mobile.snapshot;
+  COMMIT;" | grep -x t
+```
+
+The upgrade checks ownership and inherited privileges, adds column-level `SELECT` grants only to the non-login `drive_view_owner` role and replaces the view in one transaction. The login role keeps its existing access to the view. If the check prints `t`, refresh **Trends** and look for **12 months**. Skip the new installation steps. If a check fails, inspect the role grants and car count before proceeding.
+
+To add **Save**, follow [optional CAD cost editing](#optional-cad-cost-editing). It requires the new view and a rebuilt service. If the writer is already installed, keep its credentials and run only the two-file Compose rebuild below.
+
+## 1. Create the reader once
+
+```bash
+tm_apply_view setup.sql
+```
+
+The transaction creates a non-login view owner with selected column grants and a separate reader with access to the view. Existing roles or a conflicting schema cause setup to stop.
 
 Generate a server-only password. The two copies go directly into [psql’s password prompts](https://www.postgresql.org/docs/18/app-psql.html) through standard input. Keep `-T` in the helper and leave tracing off.
 
@@ -63,7 +113,8 @@ tm_psql -h database -U drive_reader -d teslamate -W -qAt -c "
     AND NOT has_any_column_privilege('public.positions', 'SELECT')
     AND NOT has_any_column_privilege('public.cars', 'SELECT')
     AND NOT has_table_privilege('atrium_mobile.snapshot', 'INSERT,UPDATE,DELETE')
-    AND count(*) = 1 AND bool_and(json_array_length(payload->'week') = 7)
+    AND count(*) = 1 AND bool_and(json_array_length(payload->'week') = 7
+      AND json_array_length(payload->'months') = 12)
   FROM atrium_mobile.snapshot" < drive-password | grep -x t
 
 chmod 0400 drive-password
@@ -72,7 +123,7 @@ sudo chown 65532:65532 drive-password
 
 ## 2. Start the service
 
-Create a private `.env` here with your actual values. Use just the team slug from `<team>.cloudflareaccess.com` and the Access application’s **AUD** tag. Use an IANA time zone for `PGTZ`. Weekly totals use the local day each session finished.
+Create a private `.env` here with your actual values. Use just the team slug from `<team>.cloudflareaccess.com` and the Access application’s **AUD** tag. Use an IANA time zone for `PGTZ`. Daily and monthly totals use the local date each session finished.
 
 ```dotenv
 CF_ACCESS_TEAM=your-team
@@ -115,11 +166,78 @@ curl -q -sS -o /dev/null -w '%{http_code}\n' https://cars.example.com/mobile/v1/
 
 Expect a redirect to Access or a denial (401 or 403). Remove the route immediately if an anonymous request succeeds.
 
-In Atrium Drive, connect to the HTTPS hostname, select the history add-on and sign in. Confirm that the weekly chart appears. A 503 can mean zero or multiple enabled cars, a database connection failure or a query timeout. Avoid sharing cookies, session codes, screenshots or raw JSON while troubleshooting.
+In Atrium Drive, select **History add-on**, connect to the HTTPS hostname and sign in. Confirm that **Trends** offers **12 months** for distance. A 503 can mean zero or multiple enabled cars, a database connection failure or a query timeout. Avoid sharing cookies, session codes, screenshots or raw JSON while troubleshooting.
+
+## Optional CAD cost editing
+
+Skip this section for read-only history. Enable it only if your TeslaMate prices are in CAD. Saving changes `charging_processes.cost` for one completed session of the sole enabled car. Grafana picks up that total on refresh. The app calculates CAD/kWh from positive grid energy, falling back to battery energy. It saves only the total.
+
+### Enroll the writer
+
+Start with working history, a verified backup and the [shell helpers](#prepare-the-shell). Run this once. The non-login owner of the [security-definer function](https://www.postgresql.org/docs/18/sql-createfunction.html#SQL-CREATEFUNCTION-SECURITY) can update only the cost column. The separate login can execute the function and has no direct access to TeslaMate tables.
+
+```bash
+tm_admin < cost.sql
+```
+
+Generate a separate password. This permission check leaves all charge records untouched. Continue only if it prints `t`.
+
+```bash
+(set -o noclobber; openssl rand -hex 32 > cost-password)
+cat cost-password cost-password | tm_admin -c '\password drive_cost_writer'
+tm_admin -c 'ALTER ROLE drive_cost_writer LOGIN'
+tm_psql -h database -U drive_cost_writer -d teslamate -W -qAt -c "
+  SELECT has_function_privilege('atrium_cost.save(integer,bigint,bigint,integer)', 'EXECUTE')
+    AND NOT has_any_column_privilege('public.charging_processes', 'SELECT,INSERT,UPDATE')
+    AND NOT has_table_privilege('public.charging_processes', 'DELETE')
+    AND NOT has_schema_privilege('private', 'USAGE')
+    AND NOT has_schema_privilege('atrium_mobile', 'USAGE')" < cost-password | grep -x t
+chmod 0400 cost-password
+sudo chown 65532:65532 cost-password
+```
+
+### Authorize one account
+
+Choose the exact email already allowed by Access. The service compares its SHA-256 digest with the lowercased email in the verified [Access application token](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/). The prompt keeps the email out of shell history. Hash the address without a trailing newline and keep the digest private.
+
+```bash
+test -s .env
+test "$(grep -Ec '^[[:space:]]*(export[[:space:]]+)?CF_COST_EMAIL_SHA256[[:space:]]*=' .env || true)" = 0
+IFS= read -rs -p 'Approved Access email: ' cost_email
+printf '\n'
+[[ $cost_email =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]]
+digest=$(printf '%s' "$cost_email" | LC_ALL=C tr '[:upper:]' '[:lower:]' | openssl dgst -sha256 -r)
+unset cost_email
+printf '\nCF_COST_EMAIL_SHA256=%s\n' "${digest%% *}" >> .env
+unset digest
+```
+
+Rebuild with both Compose files. Use both files on subsequent updates while editing is enabled. The existing tunnel rule and Access policy stay in place.
+
+```bash
+unset CF_COST_EMAIL_SHA256
+docker compose -p atrium-drive -f compose.yaml -f compose.cost.yaml up -d --build drive
+docker compose -p atrium-drive -f compose.yaml -f compose.cost.yaml ps drive
+```
+
+Refresh as the approved user and open a completed charge. Check for **Add cost** or **Edit cost**. Cancel without saving. Other allowed readers should see no edit action. Test writes only with fictional records in the [local tests](#local-tests).
+
+### Save contract
+
+Only the approved user receives `X-Drive-Cost: CAD` on a successful GET. After explicit confirmation, a native client can send `PATCH /mobile/v1/snapshot` with the same Access session, `Content-Type: application/json` and `X-Drive-Cost: CAD`. Requests with `Origin` or `Sec-Fetch-Site` headers are rejected. Send one JSON object of at most 512 bytes with these four fields.
+
+| Field | Value |
+| --- | --- |
+| `chargeID` | Positive `id` of the completed charge |
+| `startMicros` | Charge `start` in integer Unix microseconds, preserving all six fractional digits |
+| `previousCents` | Previous total in integer cents, or JSON `null` for an unpriced charge. Zero means free. |
+| `totalCents` | New CAD total in integer cents from 0 to 999999 inclusive |
+
+A 204 confirms the save. A 409 means the session or previous price no longer matches. Refresh before editing again. If the connection drops or the service returns 503, read the current value before retrying. A 405 means editing is disabled. A 401 or 403 can indicate an expired session or a different account.
 
 ## Local tests
 
-Run `go test ./...` for the HTTP and identity checks. With PostgreSQL server tools on your path, `sh test-postgres.sh` creates a temporary cluster using a private Unix socket, exercises the view and grants on fictional records, and removes the cluster. Run it as a non-root user. Never run `test.sql` against TeslaMate.
+Run `go test ./...` for the HTTP and identity checks. With PostgreSQL server tools on your path, `sh test-postgres.sh` creates a temporary cluster using a private Unix socket, exercises the view, grants and cost updates on fictional records, and removes the cluster. Run it as a non-root user. Never run `test.sql` or `test-cost.sql` against TeslaMate.
 
 ## Upgrades and restores
 
@@ -137,11 +255,44 @@ ALTER ROLE drive_reader SET search_path = pg_catalog;
 COMMIT;
 ```
 
-Restore the dump with ownership and grants intact. Verify the view and its privileges before enabling the reader. Follow the password and TCP checks in step 1 with a fresh secret. Skip `setup.sql` because the dump restored the schema. Keep the old secret file separate until recovery is verified.
+If the dump includes `atrium_cost`, also recreate its roles before restoring, unless you already restored cluster roles.
+
+```sql
+BEGIN;
+CREATE ROLE drive_cost_owner NOLOGIN;
+CREATE ROLE drive_cost_writer NOLOGIN CONNECTION LIMIT 2;
+ALTER ROLE drive_cost_writer SET statement_timeout = '4s';
+ALTER ROLE drive_cost_writer SET search_path = pg_catalog;
+COMMIT;
+```
+
+Restore the dump with ownership and grants intact. Verify the restored view, optional function and their privileges. [Upgrade an older view](#upgrade-an-existing-installation) if needed. Follow the password and TCP checks in step 1 with a fresh secret. For a restored writer, repeat the [writer password and TCP checks](#enroll-the-writer) with a separate new secret and verify the approved identity before restarting. Skip `setup.sql` and `cost.sql` for schemas the dump restored. Keep old secrets separate until recovery is verified.
+
+## Disable cost editing
+
+Recreate the service with only the base Compose file. Remove the dedicated writer roles and function. Saved prices stay in TeslaMate.
+
+```bash
+docker compose -p atrium-drive -f compose.yaml up -d --force-recreate drive
+tm_admin <<'COST_SQL'
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+DROP FUNCTION atrium_cost.save(integer, bigint, bigint, integer);
+DROP SCHEMA atrium_cost;
+DROP ROLE drive_cost_writer;
+REVOKE SELECT ON public.cars, public.car_settings, public.charging_processes FROM drive_cost_owner;
+REVOKE UPDATE (cost) ON public.charging_processes FROM drive_cost_owner;
+REVOKE USAGE ON SCHEMA public FROM drive_cost_owner;
+DROP ROLE drive_cost_owner;
+COMMIT;
+COST_SQL
+```
+
+After success remove `cost-password` and the `CF_COST_EMAIL_SHA256` line in `.env`. Recheck read-only history.
 
 ## Remove the add-on
 
-Switch back to the standard dashboard and remove only the new tunnel rule. From `Server`, use the same shell helpers as above. These commands assume the roles and schema are dedicated to this add-on. They leave the TeslaMate tables intact.
+If installed, [disable cost editing](#disable-cost-editing) first. Switch back to the standard dashboard and remove only the new tunnel rule. From `Server`, use the same shell helpers as above. These commands assume the roles and schema are dedicated to this add-on. They leave the TeslaMate tables intact.
 
 ```bash
 docker compose -p atrium-drive down

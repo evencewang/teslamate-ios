@@ -68,6 +68,7 @@ final class DriveStore {
         isDemo = true
         checkedAt = .now
         reading = .demo()
+        reading?.editCosts = true
     }
 
     func disconnect() {
@@ -98,6 +99,44 @@ final class DriveStore {
     func signInFailed() {
         signInURL = nil
         message = "Sign-in didn’t finish. Check that your server uses Cloudflare email codes."
+    }
+
+    func saveCost(_ charge: Charge, cents: Int) async throws {
+        guard !busy, (0...999_999).contains(cents), var current = reading, current.editCosts == true,
+              charge.id != nil, let index = current.charges?.firstIndex(where: { $0.key == charge.key }),
+              current.charges?[index].cost == charge.cost else { throw CostFailure.conflict }
+        busy = true
+        defer { busy = false }
+        if !isDemo {
+            guard let connection, connection.source == .history else { throw CostFailure.signIn }
+            do {
+                let reader = try Reader(address: connection.host, source: .history)
+                try await reader.saveCost(charge, cents: cents, token: connection.validToken)
+            } catch CostFailure.signIn {
+                needsSignIn = true
+                message = "Sign in again to update your readings."
+                throw CostFailure.signIn
+            }
+        }
+        let total = Double(cents) / 100
+        let difference = total - (charge.cost ?? 0)
+        let priced = charge.cost == nil ? 1 : 0
+        current.charges?[index].cost = total
+        if var totals = current.totals {
+            totals.cost = (totals.cost ?? 0) + difference
+            totals.priced += priced
+            current.totals = totals
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = current.timeZone
+        if var months = current.months, let month = months.firstIndex(where: {
+            calendar.isDate($0.month, equalTo: charge.end, toGranularity: .month)
+        }) {
+            months[month].cost = (months[month].cost ?? 0) + difference
+            months[month].priced += priced
+            current.months = months
+        }
+        reading = current
     }
 
     func refresh(interactive: Bool = false, cookie: HTTPCookie? = nil, switchingTo choice: Source? = nil) async {
@@ -135,10 +174,6 @@ final class DriveStore {
             needsSignIn = false
             try vault.save(current)
         } catch ReadFailure.signIn {
-            if choice != nil {
-                message = "Couldn’t switch sources. Check your access and try again."
-                return
-            }
             if connection != nil {
                 needsSignIn = true
                 message = "Sign in again to update your readings."
@@ -157,6 +192,7 @@ final class DriveStore {
                                         source: source).url
             } else {
                 message = cookie == nil ? "Sign in again to update your readings." : "Access denied. Check your sign-in and try again."
+                if choice != nil { message = "Sign in again, then switch sources." }
             }
         } catch ReadFailure.address {
             message = "Enter a hostname such as cars.example.com. Use HTTPS without a path or custom port."

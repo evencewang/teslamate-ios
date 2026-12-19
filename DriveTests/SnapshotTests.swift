@@ -20,6 +20,17 @@ final class SnapshotTests: XCTestCase {
     }
     """
 
+    func testSessionIdentityIncludesTheDatabaseIDWhenTimestampsMatch() {
+        let date = Date()
+        let trips = [1, 2].map { Trip(start: date, minutes: 1, km: 0.5, id: $0) }
+        let charges = [1, 2].map { Charge(start: date, minutes: 1, kWh: 1, from: nil, to: nil, id: $0) }
+        XCTAssertNotEqual(trips[0].key, trips[1].key)
+        XCTAssertNotEqual(charges[0].key, charges[1].key)
+        var corrected = charges[0]
+        corrected.cost = 1.50
+        XCTAssertEqual(charges[0].key, corrected.key)
+    }
+
     func testPostgresSnapshot() throws {
         let snapshot = try Snapshot.decode(Data(response.utf8))
         XCTAssertEqual(snapshot.recordedAt?.timeIntervalSince1970, 1_704_592_800.125)
@@ -53,6 +64,58 @@ final class SnapshotTests: XCTestCase {
             let data = Data(response.replacingOccurrences(of: value, with: invalid).utf8)
             XCTAssertThrowsError(try Snapshot.decode(data), value)
         }
+    }
+
+    func testEnhancedSnapshotAndCacheBoundary() throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        let demo = Snapshot.demo()
+        var extended = demo
+        extended.earlierTrips = [Trip(start: Date(timeIntervalSince1970: 1_700_000_000), minutes: 10, km: 6, id: 1)]
+        extended.earlierCharges = [Charge(start: Date(timeIntervalSince1970: 1_700_000_000), minutes: 60,
+                                          kWh: 11, from: 55, to: 70, cost: 0)]
+        let result = try Snapshot.decode(encoder.encode(extended))
+        XCTAssertEqual(result.trips?.last?.id, 1)
+        XCTAssertEqual(result.charges?.last?.cost, 0)
+        XCTAssertEqual(result.months?.count, 12)
+        XCTAssertEqual(result.vehicle?.odometerKm, 32682)
+        XCTAssertEqual(result.odometer?.gap, 71)
+        XCTAssertEqual(result.odometer?.estimatedKm, 14.8)
+        XCTAssertNil(result.summary.odometer)
+        XCTAssertNil(result.summary.vehicle)
+        XCTAssertNil(result.summary.earlierTrips)
+        XCTAssertNil(result.summary.earlierCharges)
+        XCTAssertNil(result.summary.months)
+        XCTAssertNil(result.summary.totals)
+        extended.vehicle?.frontLeftBar = -1
+        XCTAssertThrowsError(try Snapshot.decode(encoder.encode(extended)))
+        extended = demo
+        extended.trips?[0].id = -5
+        XCTAssertThrowsError(try Snapshot.decode(encoder.encode(extended)))
+        extended = demo
+        extended.months?.reverse()
+        XCTAssertThrowsError(try Snapshot.decode(encoder.encode(extended)))
+    }
+
+    func testInterpolationNeverReplacesMeasuredDistanceOrFeedsAverageSpeed() throws {
+        var trip = Trip(start: .now, minutes: 1, km: 1, seconds: 89)
+        XCTAssertEqual(try XCTUnwrap(trip.averageKmH), 40.4494, accuracy: 0.0001)
+        trip.seconds = 0
+        XCTAssertNil(trip.averageKmH)
+        let charge = Charge(start: .now, minutes: 1, kWh: 0.1, from: nil, to: nil, seconds: 45)
+        XCTAssertEqual(try XCTUnwrap(charge.averageKW), 8, accuracy: 0.0001)
+        let estimated = Trip(start: .now, minutes: 10, km: nil, seconds: 605, estimatedKm: 5)
+        XCTAssertNil(estimated.averageKmH)
+        XCTAssertEqual(Snapshot.demo().tripDistance(estimated), "Est. 5 km")
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        var demo = Snapshot.demo()
+        demo.trips?[0].estimatedKm = 2
+        XCTAssertThrowsError(try Snapshot.decode(encoder.encode(demo)))
+        demo = .demo()
+        demo.odometer = Odometer(firstAt: .now, firstKm: 500, latestAt: .now, latestKm: 10, loggedKm: 40,
+                                  missingTrips: 0, estimatedTrips: 1, estimatedKm: 1)
+        XCTAssertThrowsError(try Snapshot.decode(encoder.encode(demo)))
     }
 
     func testDemoUsesCompletionDaysEvenAtMidnight() throws {
