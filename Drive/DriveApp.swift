@@ -125,12 +125,15 @@ struct RootView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Server").font(.subheadline.weight(.medium))
-                    TextField("Server address", text: $store.address, prompt: Text(typeSize.isAccessibilitySize ? "Host" : "cars.example.com").foregroundStyle(Color.detailText), axis: .vertical)
+                    TextField("Server address", text: $store.address,
+                              prompt: Text(typeSize.isAccessibilitySize ? "Host" : "cars.example.com")
+                                  .foregroundStyle(Color.detailText), axis: .vertical)
                         .lineLimit(1...6)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                         .accessibilityLabel("Server address")
+                        .accessibilityHint("Enter a hostname, such as cars.example.com.")
                         .submitLabel(.go)
                         .onSubmit(connect)
                         .padding(14)
@@ -162,7 +165,10 @@ struct RootView: View {
                         .background(Color.primary, in: .rect(cornerRadius: 12))
                     }
                     .buttonStyle(.plain)
-                    Button("Try demo") { store.demo() }.frame(maxWidth: .infinity, minHeight: 46)
+                    Button { store.demo() } label: {
+                        Text("Try demo").frame(maxWidth: .infinity, minHeight: 46)
+                            .contentShape(Rectangle())
+                    }
                 }
             }
             .disabled(store.busy)

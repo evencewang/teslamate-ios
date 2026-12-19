@@ -76,7 +76,7 @@ struct Dashboard: View {
             let added = snapshot.addedKWh.map { quantity($0, unit: "kWh") + " added" }
             if power != nil || added != nil {
                 Text([power, added].compactMap { $0 }.joined(separator: " · "))
-                    .font(.subheadline).foregroundStyle(Color.detailText)
+                    .font(.subheadline.weight(.medium)).foregroundStyle(.primary)
             }
         }
     }

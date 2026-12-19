@@ -1,4 +1,5 @@
 import XCTest
+import WebKit
 @testable import Drive
 
 final class AccessSignInTests: XCTestCase {
@@ -54,6 +55,38 @@ final class AccessSignInTests: XCTestCase {
         let invalid = URL(string: "https://car.example.org/settings")!
         var badPolicy = AccessPolicy(resource: invalid)
         XCTAssertEqual(badPolicy.destination(invalid, method: "GET"), .blocked)
+    }
+
+    @MainActor func testSignInUsesOnlyTheAppsHttpOnlyCookie() async throws {
+        var policy = AccessPolicy(resource: resource)
+        _ = policy.destination(resource, method: "GET")
+        _ = policy.destination(login, method: "GET")
+        let site = WKWebsiteDataStore.nonPersistent()
+        for (url, value) in [(login, "sample.team.session"), (resource, "sample.app.session")] {
+            let header = "CF_Authorization=\(value); Path=/; Secure; SameSite=None; HttpOnly; Max-Age=3600"
+            let cookies = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": header], for: url)
+            await site.httpCookieStore.setCookie(try XCTUnwrap(cookies.first))
+        }
+        let cookies = await site.httpCookieStore.allCookies()
+        let appCookie = try XCTUnwrap(policy.session(in: cookies))
+        XCTAssertTrue(appCookie.isHTTPOnly)
+        let vault = Vault(account: UUID().uuidString)
+        defer { try? vault.delete() }
+        let store = DriveStore(vault: vault) { reader, token in
+            guard let token else { throw ReadFailure.signIn }
+            let request = try reader.request(token: token)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "CF_Authorization=sample.app.session")
+            return .demo()
+        }
+        store.address = "car.example.org"
+        store.source = .history
+        await store.refresh(interactive: true)
+        XCTAssertEqual(store.signInURL, resource)
+        await store.refresh(interactive: true, cookie: appCookie)
+        XCTAssertNil(store.signInURL)
+        XCTAssertEqual(store.reading?.battery, 74)
+        XCTAssertEqual(try vault.load()?.validToken, "sample.app.session")
+        XCTAssertNil(try vault.load()?.summary?.trips)
     }
 
     func testOnlyAcceptsCurrentSecureApplicationCookie() throws {

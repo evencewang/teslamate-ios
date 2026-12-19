@@ -30,7 +30,8 @@ import XCTest
         app.launchArguments = ["-example", "welcome"]
         app.launch()
         XCTAssertTrue(app.buttons["Try demo"].waitForExistence(timeout: 10))
-        try app.performAccessibilityAudit()
+        try app.performAccessibilityAudit(for: .elementDetection)
+        try app.performAccessibilityAudit(for: .all.subtracting(.elementDetection))
     }
 
     func testHistoryAccessibility() throws {
