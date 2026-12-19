@@ -4,6 +4,20 @@ Atrium Drive can read a standard TeslaMate dashboard without this service. The a
 
 The only request is `GET /mobile/v1/snapshot` with no query or body. It reads one PostgreSQL view. It never contacts Tesla. The response excludes vehicle identifiers, coordinates and addresses. Times and distances still reveal activity, so restrict access and keep response bodies out of logs.
 
+## Reading the endpoint without the app
+
+Any client authenticated to the same Access application can read the JSON snapshot. The URL accepts no parameters. The service rejects missing or invalid assertions, and returns an empty 503 response if it cannot get an unambiguous snapshot. Treat it as private, including on the local network.
+
+| Fields | Meaning |
+| --- | --- |
+| `state`, `battery`, `rangeKm`, `recordedAt` | Vehicle state, charge percentage, rated range in kilometers and when the battery was sampled |
+| `powerKW`, `addedKWh` | Charging power and energy added in the active session, when available |
+| `unit`, `zone` | Preferred distance display unit (`km` or `mi`) and server time zone. Distances in JSON are always kilometers. |
+| `week[]` | Seven local days ending today, oldest first. Each `day` starts at local midnight. `km` and `kWh` count completed sessions by end date. |
+| `trips[]`, `charges[]` | Up to 12 of each, newest first. Each has `start` and `minutes`. Trips include `km`. Charges include `kWh` and battery percentages `from` and `to`. |
+
+Timestamps are Unix seconds and may include fractions. Missing measurements are `null`. A daily zero means no recorded distance or energy. The service cannot tell whether a car was plugged in between recorded charge sessions.
+
 ## Before you start
 
 - Use a Linux host with Docker Compose v2, Bash, OpenSSL and a readable CA bundle at `/etc/ssl/certs/ca-certificates.crt`. The examples assume rootful Docker.
@@ -109,7 +123,21 @@ Run `go test ./...` for the HTTP and identity checks. With PostgreSQL server too
 
 ## Upgrades and restores
 
-The view depends on TeslaMate tables, and its roles live at cluster level. Before migrations that change those columns, remove the add-on, upgrade TeslaMate, check schema compatibility and reinstall. For a full dump restore, account for the two roles and schema grants, or restore only the original TeslaMate schemas and reinstall the add-on separately. Keep credentials and backups private.
+The view depends on TeslaMate columns. Before an upgrade that changes them, remove the add-on, upgrade TeslaMate, then check compatibility before reinstalling.
+
+A full `pg_dump` includes the view and its grants. PostgreSQL roles live at the cluster level, so a database-only dump omits their definitions. **On a fresh replacement cluster**, create the following roles as an administrator before restoring a trusted full dump that includes the add-on. Skip this step if you already restored cluster roles. Stop if a name belongs to an unrelated role.
+
+```sql
+BEGIN;
+CREATE ROLE drive_view_owner NOLOGIN;
+CREATE ROLE drive_reader NOLOGIN CONNECTION LIMIT 3;
+ALTER ROLE drive_reader SET default_transaction_read_only = on;
+ALTER ROLE drive_reader SET statement_timeout = '4s';
+ALTER ROLE drive_reader SET search_path = pg_catalog;
+COMMIT;
+```
+
+Restore the dump with ownership and grants intact. Verify the view and its privileges before enabling the reader. Follow the password and TCP checks in step 1 with a fresh secret. Skip `setup.sql` because the dump restored the schema. Keep the old secret file separate until recovery is verified.
 
 ## Remove the add-on
 
