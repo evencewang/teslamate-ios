@@ -160,6 +160,7 @@ WITH vehicle AS (
 ), response AS MATERIALIZED (
     SELECT json_build_object(
         'zone', current_setting('TimeZone'), 'unit', coalesce(v.unit_of_length::text, 'km'), 'state', v.state,
+        'controlsCarID', CASE WHEN current_setting('atrium_mobile.controls_car_id', true) = v.id::text THEN v.id END,
         'recordedAt', extract(epoch FROM r.date), 'battery', r.battery_level,
         'rangeKm', r.rated_battery_range_km, 'powerKW', v.charger_power, 'addedKWh', v.charge_energy_added,
         'odometer', (SELECT item FROM mileage),

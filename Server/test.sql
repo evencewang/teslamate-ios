@@ -38,6 +38,7 @@ DECLARE s json;
 BEGIN
     SELECT payload INTO STRICT s FROM atrium_mobile.snapshot;
     ASSERT s->>'vehicle' IS NULL AND s->>'odometer' IS NULL AND s->'totals'->>'since' IS NULL;
+    ASSERT s->>'controlsCarID' IS NULL;
     ASSERT s->'totals'->>'priced' = '0' AND s->'totals'->>'cost' IS NULL;
     ASSERT json_array_length(s->'week') = 7 AND json_array_length(s->'months') = 12;
     ASSERT json_array_length(s->'charges') = 0 AND json_array_length(s->'earlierTrips') = 0;
@@ -56,11 +57,15 @@ INSERT INTO charging_processes VALUES
     (2, 1, (now() AT TIME ZONE 'UTC') - interval '20 min', NULL, NULL, 48, NULL, NULL, NULL, NULL, NULL, NULL);
 INSERT INTO charges VALUES (2, now() AT TIME ZONE 'UTC', 62, 240, 11, 7.4);
 SET LOCAL ROLE drive_reader;
+SET LOCAL atrium_mobile.controls_car_id = '2';
+DO $$ BEGIN ASSERT (SELECT payload->>'controlsCarID' FROM atrium_mobile.snapshot) IS NULL; END $$;
+SET LOCAL atrium_mobile.controls_car_id = '1';
 DO $$
 DECLARE s json;
 BEGIN
     SELECT payload INTO STRICT s FROM atrium_mobile.snapshot;
     ASSERT s->>'state' = 'charging' AND s->>'battery' = '62' AND s->>'powerKW' = '11';
+    ASSERT s->>'controlsCarID' = '1';
     ASSERT (s->'week'->6->>'km')::numeric = 12.5 AND (s->'week'->6->>'kWh')::numeric = 8.2;
     ASSERT s->>'zone' = 'America/Toronto' AND s->>'unit' = 'mi';
     ASSERT (s->'vehicle'->>'odometerKm')::numeric = 970.54 AND s->'vehicle'->>'speedKmH' IS NULL;

@@ -20,6 +20,7 @@ struct Snapshot: Codable, Equatable, Sendable {
     var totals: Totals?
     var odometer: Odometer?
     var editCosts: Bool?
+    var controlsCarID: Int?
 
     var timeZone: TimeZone { zone.flatMap(TimeZone.init(identifier:)) ?? .current }
 
@@ -35,6 +36,7 @@ struct Snapshot: Codable, Equatable, Sendable {
         result.totals = nil
         result.odometer = nil
         result.editCosts = nil
+        result.controlsCarID = nil
         return result
     }
 
@@ -52,6 +54,7 @@ struct Snapshot: Codable, Equatable, Sendable {
               zip(months, months.dropFirst()).allSatisfy({ $0.month < $1.month }),
               snapshot.totals?.valid != false, snapshot.vehicle?.valid != false,
               snapshot.odometer?.valid != false, snapshot.editCosts == nil,
+              (1...Int(Int32.max)).contains(snapshot.controlsCarID ?? 1),
               let zone = snapshot.zone, TimeZone(identifier: zone) != nil,
               ["km", "mi"].contains(snapshot.unit),
               ["charging", "driving", "online", "offline", "asleep", "unknown"].contains(snapshot.state),

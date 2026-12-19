@@ -34,6 +34,29 @@ extension View {
     func coveredWhenInactive() -> some View { modifier(PrivacyCover()) }
 }
 
+struct QuickActionLabel: View {
+    let title: String
+    let symbol: String
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let stacked = !typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 7)) : AnyLayout(HStackLayout(spacing: 14))
+        layout {
+            Image(systemName: symbol)
+                .font(.system(size: 22, weight: .medium))
+                .frame(width: 54, height: 54)
+                .background(Color(uiColor: .secondarySystemBackground), in: Circle())
+                .accessibilityHidden(true)
+            Text(title).font(.caption.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: stacked ? .center : .leading)
+        .foregroundStyle(.primary)
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct RootView: View {
     @Bindable var store: DriveStore
     @State private var settings = false
@@ -118,24 +141,16 @@ struct RootView: View {
     @ViewBuilder private func content(_ page: SectionID, _ snapshot: Snapshot, _ checked: Date) -> some View {
         if page == .overview {
             Dashboard(snapshot: snapshot, checkedAt: checked)
-            if store.isDemo || store.connection?.validToken != nil {
-                TripMapView(trip: nil)
-            }
+            quickActions(snapshot)
             if store.source == .standard && !store.isDemo {
                 enableHistory
             }
+            WeekSummary(snapshot: snapshot)
             if let vehicle = snapshot.vehicle {
                 VehicleDetails(snapshot: snapshot, vehicle: vehicle)
             }
             if let odometer = snapshot.odometer {
                 OdometerDetails(snapshot: snapshot, reading: odometer)
-            }
-            if let trip = snapshot.trips?.first, let distance = snapshot.tripDistance(trip) {
-                Divider()
-                latest("Last trip", trip.start, distance, snapshot, .trip(trip))
-            }
-            if let charge = snapshot.charges?.first, let energy = charge.kWh {
-                latest("Last charge", charge.start, quantity(energy, unit: "kWh"), snapshot, .charge(charge))
             }
         } else if store.source == .standard && !store.isDemo {
             ContentUnavailableView {
@@ -166,28 +181,42 @@ struct RootView: View {
         .disabled(store.busy)
     }
 
-    private func latest(_ title: String, _ date: Date, _ value: String, _ snapshot: Snapshot, _ entry: HistoryDetail.Entry) -> some View {
-        NavigationLink { HistoryDetail(snapshot: snapshot, entry: entry) } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.headline)
-                    Text(date.formatted(Date.FormatStyle(timeZone: snapshot.timeZone).month(.abbreviated).day().hour().minute()))
-                        .font(.subheadline).foregroundStyle(Color.detailText)
+    @ViewBuilder private func quickActions(_ snapshot: Snapshot) -> some View {
+        let signedIn = store.isDemo ? snapshot.week?.isEmpty == false : store.connection?.validToken != nil
+        let trip = snapshot.trips?.first
+        let charge = snapshot.charges?.first
+        if signedIn || trip != nil || charge != nil {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(alignment: .top, spacing: 4))
+            layout {
+                if signedIn, let fleet = store.fleet, store.isDemo || snapshot.controlsCarID != nil {
+                    VehicleControls(snapshot: snapshot, fleet: fleet)
                 }
-                Spacer()
-                Text(value).fontWeight(.medium).monospacedDigit()
-                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(Color.detailText)
+                if signedIn { TripMapView(trip: nil) }
+                if let trip {
+                    NavigationLink { HistoryDetail(snapshot: snapshot, entry: .trip(trip)) } label: {
+                        QuickActionLabel(title: "Last trip", symbol: "road.lanes")
+                    }
+                    .accessibilityValue(snapshot.tripDistance(trip) ?? "")
+                    .accessibilityIdentifier("last-trip")
+                }
+                if let charge {
+                    NavigationLink { HistoryDetail(snapshot: snapshot, entry: .charge(charge)) } label: {
+                        QuickActionLabel(title: "Last charge", symbol: "bolt.fill")
+                    }
+                    .accessibilityValue(quantity(charge.kWh, unit: "kWh"))
+                    .accessibilityIdentifier("last-charge")
+                }
             }
-            .padding(.vertical, 6)
-            .contentShape(.rect)
+            .buttonStyle(.plain)
+            .padding(.vertical, 7)
         }
-        .buttonStyle(.plain)
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             Button("Settings", systemImage: "gearshape") { settings = true }
-                .disabled(store.busy)
+                .disabled(store.busy || store.fleet?.busy == true)
         }
         if store.isDemo {
             ToolbarItem(placement: .confirmationAction) {
@@ -211,7 +240,7 @@ struct RootView: View {
                 Landscape()
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Atrium Drive").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                    Text("Your vehicle, trips and charging history in TeslaMate.").foregroundStyle(Color.detailText)
+                    Text("Your TeslaMate dashboard.").foregroundStyle(Color.detailText)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -239,8 +268,8 @@ struct RootView: View {
                     if typeSize.isAccessibilitySize { picker.pickerStyle(.menu) }
                     else { picker.pickerStyle(.segmented) }
                     Text(store.source == .history
-                         ? "Trips, charges, maps and trends with the optional server add-on."
-                         : "Current battery, range and vehicle details from TeslaMate.")
+                         ? "Trips, charges and trends. Requires the add-on."
+                         : "Current readings from TeslaMate.")
                         .font(.subheadline).foregroundStyle(Color.detailText)
                 }
 

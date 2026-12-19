@@ -7,7 +7,7 @@ struct Trends: View {
     @State private var showDays = false
     @State private var selection: Date?
     @Environment(\.dynamicTypeSize) private var size
-    @ScaledMetric private var chartHeight = 185.0
+    @ScaledMetric private var chartHeight = 208.0
 
     private enum Metric: String, CaseIterable {
         case distance = "Distance"
@@ -125,7 +125,7 @@ struct Trends: View {
     }
 
     private func reading(_ point: Point, in points: [Point]) -> some View {
-        let value = Text(display(point.amount)).font(.title.weight(.semibold)).monospacedDigit()
+        let value = Text(display(point.amount)).font(.largeTitle.weight(.semibold)).monospacedDigit()
         let date = Picker(daily ? "Day" : "Month", selection: Binding(
             get: { point.date }, set: { selection = $0 }
         )) {
@@ -137,9 +137,16 @@ struct Trends: View {
                 HStack(alignment: .firstTextBaseline) { value.fixedSize(); Spacer(); date.fixedSize() }
                 VStack(alignment: .leading, spacing: 0) { value; date }
             }
-            if let previous = points.last(where: { $0.date < point.date }), previous.amount != nil {
-                Text("\(previous.label) · \(display(previous.amount))")
-                    .font(.subheadline).foregroundStyle(Color.detailText)
+            if let previous = points.last(where: { $0.date < point.date }), let amount = previous.amount {
+                HStack(spacing: 6) {
+                    if let current = point.amount, current != amount {
+                        Image(systemName: current > amount ? "arrow.up.right" : "arrow.down.right")
+                            .accessibilityLabel(current > amount ? "Up from" : "Down from")
+                    }
+                    Text("\(display(amount)) · \(previous.label)")
+                }
+                .font(.subheadline).foregroundStyle(Color.detailText)
+                .accessibilityElement(children: .combine)
             }
         }
     }
@@ -155,6 +162,7 @@ struct Trends: View {
                 if metric.isRate || value == 0 {
                     if metric.isRate {
                         LineMark(x: x, y: y, series: .value("Segment", point.segment))
+                            .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
                             .foregroundStyle(Color.accentColor).accessibilityHidden(true)
                     }
                     PointMark(x: x, y: y).symbolSize(active ? 90 : 28)
@@ -162,8 +170,8 @@ struct Trends: View {
                         .accessibilityLabel(point.label).accessibilityValue(display(value))
                         .accessibilityIdentifier(daily ? "daily-reading" : "monthly-reading")
                 } else {
-                    BarMark(x: x, y: y, width: .ratio(0.68)).cornerRadius(3)
-                        .foregroundStyle(Color.accentColor.opacity(active ? 1 : 0.45))
+                    BarMark(x: x, y: y, width: .ratio(0.6)).cornerRadius(5)
+                        .foregroundStyle(Color.accentColor.opacity(active ? 1 : 0.55))
                         .accessibilityLabel(point.label).accessibilityValue(display(value))
                         .accessibilityIdentifier(daily ? "daily-reading" : "monthly-reading")
                 }
@@ -183,7 +191,7 @@ struct Trends: View {
         }
         .chartYAxis {
             AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) {
-                AxisGridLine()
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 4]))
                 AxisValueLabel().foregroundStyle(Color.detailText)
             }
         }
@@ -199,9 +207,9 @@ struct Trends: View {
     @ViewBuilder private func explanation(_ point: Point) -> some View {
         Group {
             switch metric {
-            case .range: Text("Estimated range at 100% from completed charges ending at 50% or higher.")
-            case .usage: Text("Estimated from trips with recorded distance and energy use.")
-            case .cost: Text("Only charges with a recorded cost are included.")
+            case .range: Text("Estimated range at 100% from charges ending at 50% or higher.")
+            case .usage: Text("Based on trips with both distance and energy readings.")
+            case .cost: Text("Includes priced charges only.")
             case .charging:
                 if !daily, let used = snapshot.months?.first(where: { $0.month == point.date })?.usedKWh {
                     Text("Est. grid energy · \(quantity(used, unit: "kWh"))")
@@ -229,28 +237,68 @@ struct Trends: View {
 
     private func statistics(_ title: String, trips: Int, charges: Int, km: Double?, added: Double?,
                             cost: Double?, priced: Int) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Divider().padding(.bottom, 6)
+        let layout = size >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) :
+            AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+        return VStack(alignment: .leading, spacing: 14) {
+            Divider()
             Text(title).font(.headline).accessibilityAddTraits(.isHeader)
-            stat("Trips", trips.formatted())
-            if let distance = snapshot.distance(km) { stat("Distance", quantity(distance, unit: snapshot.unit)) }
-            stat("Charges", charges.formatted())
-            if let added { stat("Energy added", quantity(added, unit: "kWh")) }
-            if priced > 0, let cost {
-                stat("Known cost", snapshot.editCosts == true ? cad(cost) : cost.formatted(.number.precision(.fractionLength(2))))
+            layout {
+                activity(trips, trips == 1 ? "trip" : "trips", symbol: "steeringwheel",
+                         reading: snapshot.distance(km).map { quantity($0, unit: snapshot.unit) })
+                activity(charges, charges == 1 ? "charge" : "charges", symbol: "bolt.fill",
+                         reading: added.map { quantity($0, unit: "kWh") })
             }
-            if charges > 0 { stat("Priced charges", "\(priced.formatted()) of \(charges.formatted())") }
+            if charges > 0 {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle().stroke(Color.primary.opacity(0.09), lineWidth: 3)
+                        Circle().trim(from: 0, to: CGFloat(priced) / CGFloat(charges))
+                            .stroke(Color.accentColor, lineWidth: 3).rotationEffect(.degrees(-90))
+                        Image(systemName: "tag.fill").font(.system(size: 14)).foregroundStyle(Color.accentColor)
+                    }
+                    .frame(width: 34, height: 34).padding(2).accessibilityHidden(true)
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            price(cost, priced: priced).fixedSize()
+                            Spacer(minLength: 8)
+                            coverage(priced, of: charges).fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            price(cost, priced: priced)
+                            coverage(priced, of: charges)
+                        }
+                    }
+                }
+                .padding(12)
+                .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
+            }
         }
-        .font(.subheadline)
     }
 
-    private func stat(_ title: String, _ reading: String) -> some View {
-        let label = Text(title).foregroundStyle(Color.detailText)
-        let value = Text(reading).fontWeight(.medium).monospacedDigit().foregroundStyle(.primary)
-        return ViewThatFits(in: .horizontal) {
-            LabeledContent { value.fixedSize() } label: { label.fixedSize() }
-            VStack(alignment: .leading, spacing: 2) { label; value }
+    private func activity(_ count: Int, _ name: String, symbol: String, reading: String?) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol).foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                Text("\(count.formatted()) \(name)").foregroundStyle(Color.detailText)
+            }
+            .font(.subheadline)
+            if let reading { Text(reading).font(.title3.weight(.semibold)).monospacedDigit() }
         }
-        .accessibilityElement(children: .ignore).accessibilityLabel(title).accessibilityValue(reading)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func price(_ cost: Double?, priced: Int) -> some View {
+        if priced > 0, let cost {
+            let total = snapshot.editCosts == true ? cad(cost) : cost.formatted(.number.precision(.fractionLength(2)))
+            Text(total).font(.headline).monospacedDigit()
+                .accessibilityLabel("Known cost").accessibilityValue(total)
+        }
+    }
+
+    private func coverage(_ priced: Int, of charges: Int) -> some View {
+        Text("\(priced.formatted()) of \(charges.formatted()) priced")
+            .font(.subheadline).foregroundStyle(Color.detailText)
     }
 }

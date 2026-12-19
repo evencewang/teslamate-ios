@@ -18,4 +18,13 @@ Server/drive
 Server/drive-password
 Server/cost-password
 Server/secrets/
+Commands/drive-commands
+Commands/commands
+Commands/secrets/
+Commands/state/
+Commands/Callback/.cloudflare/
+Commands/Callback/.wrangler/
+Commands/Callback/wrangler.jsonc
+Commands/Callback/node_modules/
+.dev.vars
 Private/

@@ -6,5 +6,7 @@
     <string>$(DRIVE_HOST)</string>
     <key>DriveSource</key>
     <string>$(DRIVE_SOURCE)</string>
+    <key>NSFaceIDUsageDescription</key>
+    <string>Verify your identity before changing access to your vehicle.</string>
 </dict>
 </plist>

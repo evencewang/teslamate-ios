@@ -1,14 +1,14 @@
 # Atrium Drive
 
-An iPhone dashboard for [TeslaMate](https://docs.teslamate.org/). See battery level, range and charging status at a glance. The app never wakes the car or sends vehicle commands. It’s read-only by default. An optional cost editor can save a completed charge’s price to TeslaMate.
+An iPhone dashboard for [TeslaMate](https://docs.teslamate.org/). See battery level, range and charging status at a glance. Standard mode and the history add-on are read-only by default. All vehicle readings come from TeslaMate.
 
-Choose **Try demo** to explore all four tabs with synthetic data.
+Choose **Try demo** to explore all four tabs with synthetic data. Demo controls simulate actions locally. The car illustrations are fixed artwork. They don't indicate your car's model, paint or current door positions.
 
 <p>
   <img src="Screenshots/Overview.png" width="23%" alt="Overview with demo battery, range and vehicle readings" />
-  <img src="Screenshots/Trips.png" width="23%" alt="Demo trip distances and recent drives" />
-  <img src="Screenshots/Charges.png" width="23%" alt="Demo charging sessions and energy added" />
-  <img src="Screenshots/Trends.png" width="23%" alt="Monthly trends from synthetic data" />
+  <img src="Screenshots/Controls.png" width="23%" alt="Simulated controls around an overhead car view" />
+  <img src="Screenshots/Trip.png" width="23%" alt="An example route with speed and energy readings" />
+  <img src="Screenshots/Cost.png" width="23%" alt="A sample charging session with a CAD price" />
 </p>
 
 ## Choose a data source
@@ -20,14 +20,14 @@ Choose **Try demo** to explore all four tabs with synthetic data.
 
 Both sources support one enabled car. Each refresh reads only the selected source. Standard works with TeslaMate 4.5’s English dashboard. A change to the page markup may require an app update.
 
-Standard needs no extra server software. For history, follow the [add-on setup or upgrade guide](Server/README.md). Other clients can use the same endpoint independently of the app.
+Standard needs no extra server software. For history, follow the [add-on setup or upgrade guide](Server/README.md). Other clients can use the same endpoint independently of the app. With history installed, you can enable [CAD cost editing](Server/README.md#optional-cad-cost-editing) and [vehicle controls](Commands/README.md) independently.
 
 ## Explore the readings
 
-- **Overview** shows battery, range, charging power and vehicle details such as mileage, temperatures and speed when available. **Checked** is the last successful refresh. **Recorded** is the battery sample time. The add-on flags samples older than 30 minutes. Tire pressures come from the last full vehicle sample, which can be older still. Check the timestamp above the vehicle details.
-- **Trips** shows distance by day and up to 40 completed drives. Tap a drive for speed, elevation change, estimated energy use and a route map.
-- **Charges** shows energy added by day and up to 40 completed sessions. Tap a session for battery levels, estimated grid energy, efficiency and recorded cost.
-- **Trends** compares 12 calendar months and shows all-time totals. Switch distance or energy added to seven days, then tap a bar or choose a date to see its value. The add-on groups completed sessions by end date in the server’s time zone.
+- **Overview** shows battery, range and charging power. Tap the clock for the exact sample time (**Recorded**) and last successful refresh (**Checked**). The add-on flags readings older than 30 minutes. The [tire diagram](Screenshots/Tires.png) uses the last full vehicle sample, which can be older. Expand **Vehicle details** for more readings.
+- **[Trips](Screenshots/Trips.png)** shows daily distance and up to 40 completed drives. Each clock marks a departure time. Tap a drive for speed, elevation change, estimated energy use and a route map.
+- **[Charges](Screenshots/Charges.png)** shows daily energy added and up to 40 sessions. Each ring shows the battery level before and after charging. Tap a session for estimated grid energy, efficiency and recorded cost.
+- **[Trends](Screenshots/Trends.png)** compares 12 calendar months and shows all-time totals. Switch distance or energy added to seven days, then tap a bar or choose a date to see its value. The add-on groups completed sessions by end date in the server’s time zone.
 
 Standard shows usable charge when TeslaMate reports a cold-weather reduction. The add-on shows total charge and rated range.
 
@@ -48,6 +48,14 @@ Trip energy is estimated from the drop in TeslaMate’s preferred range and the 
 If your prices are in Canadian dollars, an administrator can [enable CAD cost editing for one account](Server/README.md#optional-cad-cost-editing). In **Charges**, open a completed session and choose **Add cost** or **Edit cost**. Enter the total in CAD. The app shows CAD/kWh using positive grid energy, falling back to battery energy when needed. With no usable energy reading, only the total is shown.
 
 **Save** updates only that charge’s total in TeslaMate. Grafana reads the same price on refresh. Its Charges dashboard uses the larger energy figure if a session reports less grid energy than battery energy, so the two rates may differ in that case. A changed price requires a refresh before another edit. Demo edits stay in memory until you leave the demo. [See an example charge](Screenshots/Cost.png).
+
+## Optional vehicle controls
+
+The [separate command service](Commands/README.md) supports one owner and one car in Tesla’s North American Fleet API region. On iPhone, open **Overview → Controls → Connect Tesla**. Authorize the app, then tap **Pair virtual key** and verify the car and domain in the Tesla app.
+
+Tap the controls around the car for locks, windows, trunks, lights and the horn. The two sliders select a proposed cabin temperature or charge limit. Tap **Set** to review it. Every command requires confirmation, and sensitive actions also require device authentication.
+
+Fleet commands may incur charges. Atrium Drive sends no wake requests, collects no background Fleet data and never retries automatically. If confirmation times out, check the vehicle before trying again.
 
 ## Run on iPhone or in Simulator
 
@@ -77,9 +85,11 @@ When you open a drive or the vehicle location map, OpenFreeMap receives tile req
 
 ## Privacy
 
-The sign-in window uses a temporary browser session. The device-only Keychain holds the connection settings, expiring Access session and a small summary for offline use. Trip and charging history, trends and detailed vehicle readings stay in memory. **Disconnect** clears the saved connection, session and summary.
+The sign-in window uses a temporary browser session. The device-only Keychain holds the connection settings, expiring Access session and a small summary for offline use. Trip and charging history, trends and detailed vehicle readings stay in memory. **Settings → Disconnect** clears the saved connection, session and summary on this iPhone.
 
-TeslaMate’s dashboard HTML can include a VIN and precise location. The app ignores the VIN and reads the location only when you open the map. The add-on excludes both fields at the server. Neither mode requires Tesla credentials, database passwords or service tokens on the phone.
+TeslaMate’s dashboard HTML can include a VIN and precise location. The app ignores the VIN and reads the location only when you open the map. The history snapshot excludes both fields. Neither data source needs Tesla credentials, database passwords or service tokens on the phone.
+
+For controls, the command server keeps the configured VIN, Tesla tokens and signing key. Before changing cars, use **Controls → Disconnect Tesla** and follow the [server instructions](Commands/README.md#disconnect-or-change-cars). Disconnecting the dashboard alone leaves the server authorization in place.
 
 Use Demo for screenshots and bug reports. Keep server addresses, authentication details, raw responses and real travel history private.
 

@@ -14,6 +14,7 @@
 		2D5D93502FCA5C5D9FE73EDA /* Trends.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9F3A06102F5EECCC5D3775B /* Trends.swift */; };
 		444861DAEE96ED24951F6815 /* DriveApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94CEFC27F67F8E1B5C2D3433 /* DriveApp.swift */; };
 		47D462307CD4E19ACE708C6C /* Demo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74340FEAAFDB83F9758F709B /* Demo.swift */; };
+		491789F22F149C51E9E80D23 /* FleetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5258EF1441C646464940405F /* FleetStore.swift */; };
 		4F19BF9AD6F38996A2853A6C /* Dashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBC77A6715AEE061C16FD9E8 /* Dashboard.swift */; };
 		5857A8AA30ED1DA65B1F78FE /* DriveStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 871A6EBC75D471BF2B0ACC29 /* DriveStore.swift */; };
 		5BB4C93FE7B0499ED6B46E5B /* VaultTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8DBE0714770719FFC21BBC1 /* VaultTests.swift */; };
@@ -27,8 +28,10 @@
 		BB057E9F29AD8651DF810A10 /* SnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 974737128DB3F09B2FCD9B3E /* SnapshotTests.swift */; };
 		BB55FD1B3BA2C0DD4F92C3B0 /* DriveUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77C1578F926C41ABFE4289AB /* DriveUITests.swift */; };
 		C16133CE909CCEC027CF3FB8 /* ChargeCostTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ADDAD482EA9D816A8B6D3A5 /* ChargeCostTests.swift */; };
+		C44826D248BD87EE60F06D6C /* VehicleControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FAB3464054D110DC8A84FDF /* VehicleControls.swift */; };
 		CD92D9D38EB731B7FFA3132A /* Snapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68B9599921206A32E95E4400 /* Snapshot.swift */; };
 		CFC220284D99303F33A2D933 /* DisplayUnitsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD62D3B28C7A7A6D6067908A /* DisplayUnitsTests.swift */; };
+		D2E831BD0730692EF3332728 /* FleetStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24F1113C68571A9198D4F78C /* FleetStoreTests.swift */; };
 		DB89641F2CD7CE1E12B8F1CA /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AE6D8E6FDD1F560E9FCD8BAC /* Foundation.framework */; };
 		E4F498C6F80035D48D0FC6F0 /* ChargeCost.swift in Sources */ = {isa = PBXBuildFile; fileRef = C022796CE41EBFD238FA9A03 /* ChargeCost.swift */; };
 		E8BA37CAB3EE81A639290528 /* ReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0F7B4DF2E46F61E5852D214 /* ReaderTests.swift */; };
@@ -55,10 +58,13 @@
 
 /* Begin PBXFileReference section */
 		02ED5155EF16EF362B991EAD /* DriveTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DriveTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		24F1113C68571A9198D4F78C /* FleetStoreTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = FleetStoreTests.swift; sourceTree = "<group>"; };
 		33551DF829A3BC105D43EF5E /* AccessSignIn.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AccessSignIn.swift; sourceTree = "<group>"; };
 		3E0E0A86DDB9117F704D6CF5 /* AccessSignInTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AccessSignInTests.swift; sourceTree = "<group>"; };
 		40B1F5F0741BCA6D9EE2E14F /* Connection.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Connection.swift; sourceTree = "<group>"; };
 		490A38B1F39AF1765A6636F4 /* StandardDashboardTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StandardDashboardTests.swift; sourceTree = "<group>"; };
+		5258EF1441C646464940405F /* FleetStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = FleetStore.swift; sourceTree = "<group>"; };
+		5FAB3464054D110DC8A84FDF /* VehicleControls.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VehicleControls.swift; sourceTree = "<group>"; };
 		6018BC34AF52B96017D47F3D /* History.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = History.swift; sourceTree = "<group>"; };
 		68B9599921206A32E95E4400 /* Snapshot.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Snapshot.swift; sourceTree = "<group>"; };
 		74340FEAAFDB83F9758F709B /* Demo.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Demo.swift; sourceTree = "<group>"; };
@@ -132,6 +138,8 @@
 				ADB732557CD734970C20F76A /* TripMapView.swift */,
 				FCC239F175B11C91750AD5FD /* MapLibre-LICENSE.txt */,
 				C022796CE41EBFD238FA9A03 /* ChargeCost.swift */,
+				5258EF1441C646464940405F /* FleetStore.swift */,
+				5FAB3464054D110DC8A84FDF /* VehicleControls.swift */,
 			);
 			name = Drive;
 			path = Drive;
@@ -193,6 +201,7 @@
 				F8DBE0714770719FFC21BBC1 /* VaultTests.swift */,
 				7ADDAD482EA9D816A8B6D3A5 /* ChargeCostTests.swift */,
 				DD62D3B28C7A7A6D6067908A /* DisplayUnitsTests.swift */,
+				24F1113C68571A9198D4F78C /* FleetStoreTests.swift */,
 			);
 			name = DriveTests;
 			path = DriveTests;
@@ -344,6 +353,8 @@
 				2D5D93502FCA5C5D9FE73EDA /* Trends.swift in Sources */,
 				9AA329F227C69197E779FEF1 /* TripMapView.swift in Sources */,
 				E4F498C6F80035D48D0FC6F0 /* ChargeCost.swift in Sources */,
+				491789F22F149C51E9E80D23 /* FleetStore.swift in Sources */,
+				C44826D248BD87EE60F06D6C /* VehicleControls.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -358,6 +369,7 @@
 				5BB4C93FE7B0499ED6B46E5B /* VaultTests.swift in Sources */,
 				C16133CE909CCEC027CF3FB8 /* ChargeCostTests.swift in Sources */,
 				CFC220284D99303F33A2D933 /* DisplayUnitsTests.swift in Sources */,
+				D2E831BD0730692EF3332728 /* FleetStoreTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -393,7 +405,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
@@ -413,7 +425,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
@@ -489,7 +501,7 @@
 			buildSettings = {
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
@@ -510,7 +522,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 6;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Drive/Info.plist;
@@ -538,7 +550,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 6;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Drive/Info.plist;
@@ -629,7 +641,7 @@
 			buildSettings = {
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;

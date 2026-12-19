@@ -23,15 +23,10 @@ struct TripMapView: View {
                 Button {
                     showing = true
                 } label: {
-                    HStack {
-                        Label("Vehicle location", systemImage: "map")
-                        Spacer()
-                        Image(systemName: "chevron.forward")
-                            .font(.footnote.weight(.semibold)).accessibilityHidden(true)
-                    }
-                    .font(.body.weight(.medium))
-                    .frame(minHeight: 46).contentShape(.rect)
+                    QuickActionLabel(title: "Location", symbol: "location.fill")
                 }
+                .accessibilityLabel("Vehicle location")
+                .accessibilityIdentifier("vehicle-location")
                 .accessibilityHint("Loads the recorded position only while the map is open.")
             }
         }

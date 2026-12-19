@@ -121,14 +121,14 @@ struct Reader: Sendable {
         return try await dashboard.perform(dashboard.request(token: token), decode: dashboard.decodePosition)
     }
 
-    private func perform<Value>(_ request: URLRequest,
+    func perform<Value>(_ request: URLRequest,
                                 decode: (URLSession.AsyncBytes, URLResponse) async throws -> Value) async throws -> Value {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         config.urlCache = nil
-        config.timeoutIntervalForResource = 25
+        config.timeoutIntervalForResource = request.httpMethod == "POST" ? 32 : 25
         let session = URLSession(configuration: config, delegate: ReadDelegate(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         do {

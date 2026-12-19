@@ -6,7 +6,7 @@ struct History: View {
     let charging: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 26) {
             if let days = snapshot.week, !days.isEmpty {
                 WeekChart(days: days, zone: snapshot.timeZone, unit: charging ? "kWh" : snapshot.unit) {
                     charging ? $0.kWh : snapshot.distance($0.km)
@@ -22,7 +22,7 @@ struct History: View {
                     let charges = snapshot.charges ?? []
                     if charges.isEmpty { empty }
                     ForEach(charges, id: \.key) { charge in
-                        if charge.key != charges.first?.key { Divider() }
+                        if charge.key != charges.first?.key { Divider().padding(.leading, 54) }
                         NavigationLink {
                             HistoryDetail(snapshot: snapshot, entry: .charge(charge))
                         } label: {
@@ -37,7 +37,7 @@ struct History: View {
                     let trips = snapshot.trips ?? []
                     if trips.isEmpty { empty }
                     ForEach(trips, id: \.key) { trip in
-                        if trip.key != trips.first?.key { Divider() }
+                        if trip.key != trips.first?.key { Divider().padding(.leading, 54) }
                         NavigationLink {
                             HistoryDetail(snapshot: snapshot, entry: .trip(trip))
                         } label: {
@@ -59,21 +59,43 @@ struct History: View {
     }
 
     private func row(start: Date, minutes: Int, amount: String?, from: Int? = nil, to: Int? = nil) -> some View {
+        let local = Date.FormatStyle(timeZone: snapshot.timeZone)
+        var calendar = Calendar.current
+        calendar.timeZone = snapshot.timeZone
+        let sameYear = calendar.isDate(start, equalTo: .now, toGranularity: .year)
+        let date = local.month(.abbreviated).day()
         let when = VStack(alignment: .leading, spacing: 4) {
-            Text(start.formatted(Date.FormatStyle(timeZone: snapshot.timeZone).month(.abbreviated).day().year()))
-            Text("\(start.formatted(Date.FormatStyle(timeZone: snapshot.timeZone).hour().minute())) · \(duration(minutes))")
-                .foregroundStyle(Color.detailText).font(.subheadline)
+            Text(start.formatted(sameYear ? date.weekday(.abbreviated) : date.year())).font(.body.weight(.medium))
+            Text("\(start.formatted(local.hour().minute())) · \(duration(minutes))")
+                .foregroundStyle(Color.detailText).font(.footnote)
         }
         let value = Group {
-            if let amount { Text(amount).fontWeight(.medium).monospacedDigit() }
+            if let amount { Text(amount).font(.headline).monospacedDigit() }
         }
         let levels = Group {
             if let from, let to {
-                Text("\(from)% → \(to)%").font(.subheadline).foregroundStyle(Color.detailText)
+                Text("\(from)% → \(to)%").font(.footnote).foregroundStyle(Color.detailText)
                     .accessibilityHidden(true)
             }
         }
-        return HStack(spacing: 10) {
+        return HStack(spacing: 12) {
+            if charging {
+                ChargeRing(from: from, to: to).frame(width: 42, height: 42)
+            } else {
+                let hour = calendar.component(.hour, from: start)
+                let minute = calendar.component(.minute, from: start)
+                ZStack {
+                    Circle().fill(Color.accentColor.opacity(0.09))
+                    Circle().strokeBorder(Color.accentColor.opacity(0.5), lineWidth: 1.5)
+                    Capsule().frame(width: 2.5, height: 12).offset(y: -5)
+                        .rotationEffect(.degrees(Double(hour % 12) * 30 + Double(minute) / 2))
+                    Capsule().frame(width: 2, height: 17).offset(y: -7.5)
+                        .rotationEffect(.degrees(Double(minute) * 6))
+                    Circle().frame(width: 4)
+                }
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 42, height: 42).accessibilityHidden(true)
+            }
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline) {
                     when.fixedSize()
@@ -86,12 +108,37 @@ struct History: View {
             Image(systemName: "chevron.forward")
                 .font(.footnote.weight(.semibold)).foregroundStyle(Color.detailText).accessibilityHidden(true)
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, 14)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
         .accessibilityValue(from.flatMap { a in to.map { b in "\(a) to \(b) percent" } } ?? "")
     }
 
+}
+
+private struct ChargeRing: View {
+    let from: Int?
+    let to: Int?
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(Color.primary.opacity(0.09), lineWidth: 4)
+            if let to {
+                let end = CGFloat(to) / 100
+                Circle().trim(from: 0, to: end)
+                    .stroke(Color.accentColor.opacity(0.35), lineWidth: 4)
+                let start = CGFloat(from ?? to) / 100
+                Circle().trim(from: min(start, end), to: end)
+                    .stroke(Color.accentColor, lineWidth: 4)
+            }
+        }
+        .padding(2)
+        .rotationEffect(.degrees(-90))
+        .overlay {
+            Image(systemName: "bolt.fill").resizable().scaledToFit().padding(12).foregroundStyle(Color.accentColor)
+        }
+        .accessibilityHidden(true)
+    }
 }
 
 extension Snapshot {
@@ -103,7 +150,7 @@ extension Snapshot {
 
 private func duration(_ minutes: Int) -> String {
     minutes == 0 ? "<1 min" : Duration.seconds(60 * minutes)
-        .formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
+        .formatted(.units(allowed: [.hours, .minutes], width: .narrow))
 }
 
 struct HistoryDetail: View {
@@ -111,32 +158,60 @@ struct HistoryDetail: View {
     let snapshot: Snapshot
     let entry: Entry
     @Environment(DriveStore.self) private var store
-    private typealias Metric = (label: String, value: String)
+    @Environment(\.dynamicTypeSize) private var size
+    private typealias Metric = (label: String, value: String, symbol: String)
 
     var body: some View {
         switch entry {
         case .trip(let trip):
-            details(start: trip.start, metrics: tripMetrics(trip), trip: trip)
+            details(start: trip.start, minutes: trip.minutes, metrics: tripMetrics(trip), trip: trip)
         case .charge(let original):
             let current = store.reading?.charges?.first { $0.key == original.key }
             let charge = current ?? original
             let editable = current?.id != nil && store.reading?.editCosts == true
-            details(start: charge.start, metrics: chargeMetrics(charge, editable: editable), charge: editable ? charge : nil)
+            details(start: charge.start, minutes: charge.minutes, metrics: chargeMetrics(charge, editable: editable),
+                    charge: charge, editable: editable)
         }
     }
 
-    private func details(start: Date, metrics: [Metric], trip: Trip? = nil, charge: Charge? = nil) -> some View {
+    private func details(start: Date, minutes: Int, metrics: [Metric], trip: Trip? = nil,
+                         charge: Charge? = nil, editable: Bool = false) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 20) {
                 Text(start.formatted(Date.FormatStyle(timeZone: snapshot.timeZone)
                     .month(.abbreviated).day().year().hour().minute()))
-                    .font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                if let trip { TripMapView(trip: trip).id(trip.key) }
-                Divider()
-                ForEach(metrics, id: \.label) { metric in
-                    metricRow(metric.label, metric.value)
+                    .font(.subheadline.weight(.medium)).foregroundStyle(Color.detailText)
+                if let trip {
+                    TripMapView(trip: trip).id(trip.key)
+                    highlights(snapshot.tripDistance(trip), label: trip.estimatedKm == nil ? "Distance" : "Est. distance",
+                               minutes: minutes)
+                } else if let charge {
+                    battery(charge)
+                    highlights(charge.kWh.map { quantity($0, unit: "kWh", precision: 2) }, label: "Energy added",
+                               minutes: minutes)
+                    if editable { ChargeCost(charge: charge) }
                 }
-                if let charge { ChargeCost(charge: charge) }
+                if !metrics.isEmpty {
+                    Divider()
+                    let count = size >= .xxLarge ? 1 : 2
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .topLeading), count: count),
+                              alignment: .leading, spacing: 22) {
+                        ForEach(metrics, id: \.label) { metric in
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: metric.symbol).foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                                    Text(metric.label).foregroundStyle(Color.detailText)
+                                }
+                                .font(.footnote)
+                                Text(metric.value).font(.headline).monospacedDigit()
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(metric.label)
+                            .accessibilityValue(metric.value)
+                        }
+                    }
+                }
             }
             .padding(20)
         }
@@ -144,50 +219,90 @@ struct HistoryDetail: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
+    private func highlights(_ amount: String?, label: String, minutes: Int) -> some View {
+        let value = amount.map {
+            Text($0).font(.title.weight(.semibold)).accessibilityLabel(label).accessibilityValue($0)
+        }
+        let time = Label(duration(minutes), systemImage: "clock")
+            .font(.title3.weight(.medium)).foregroundStyle(Color.detailText)
+            .accessibilityLabel("Duration").accessibilityValue(duration(minutes))
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline) {
+                if let value { value.fixedSize(); Spacer(minLength: 12) }
+                time.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 8) { value; time }
+        }
+        .monospacedDigit()
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private func battery(_ charge: Charge) -> some View {
+        if let from = charge.from, let to = charge.to {
+            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) :
+                AnyLayout(HStackLayout(spacing: 18))
+            layout {
+                ChargeRing(from: from, to: to)
+                    .frame(width: 72, height: 72)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        Text("\(from)%").foregroundStyle(Color.detailText)
+                        Image(systemName: "arrow.right").font(.title3).foregroundStyle(Color.detailText)
+                        Text("\(to)%")
+                    }.fixedSize()
+                    VStack(alignment: .leading) {
+                        Text("\(from)%").foregroundStyle(Color.detailText)
+                        Image(systemName: "arrow.down").font(.title3).foregroundStyle(Color.detailText)
+                        Text("\(to)%")
+                    }
+                }
+                .font(.largeTitle.weight(.semibold)).monospacedDigit()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(18)
+            .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Battery")
+            .accessibilityValue("\(from) to \(to) percent")
+        } else if let from = charge.from { metricRow("Starting battery", "\(from)%") }
+        else if let to = charge.to { metricRow("Ending battery", "\(to)%") }
+    }
+
     private func tripMetrics(_ trip: Trip) -> [Metric] {
         let distance = snapshot.distance(trip.km)
         let speedUnit = snapshot.unit == "mi" ? "mph" : "km/h"
         var rows: [Metric] = []
-        if let distance { rows.append(("Distance", quantity(distance, unit: snapshot.unit))) }
-        else if let estimate = snapshot.distance(trip.estimatedKm) {
-            rows.append(("Est. distance", quantity(estimate, unit: snapshot.unit)))
-        }
-        rows.append(("Duration", duration(trip.minutes)))
         if let speed = snapshot.distance(trip.averageKmH) {
-            rows.append(("Average speed", quantity(speed, unit: speedUnit)))
+            rows.append(("Average speed", quantity(speed, unit: speedUnit), "speedometer"))
         }
         if let speed = snapshot.distance(trip.maxSpeedKmH) {
-            rows.append(("Top speed", quantity(speed, unit: speedUnit, precision: 0)))
+            rows.append(("Top speed", quantity(speed, unit: speedUnit, precision: 0), "gauge.with.dots.needle.100percent"))
         }
         if let energy = trip.energyKWh {
-            rows.append(("Est. energy used", quantity(energy, unit: "kWh", precision: 2)))
+            rows.append(("Est. energy used", quantity(energy, unit: "kWh", precision: 2), "bolt.fill"))
             if let distance, distance > 0 {
-                rows.append(("Est. consumption", quantity(energy * 1000 / distance, unit: "Wh/\(snapshot.unit)", precision: 0)))
+                rows.append(("Est. consumption", quantity(energy * 1000 / distance, unit: "Wh/\(snapshot.unit)", precision: 0), "leaf"))
             }
         }
-        if let up = trip.ascentM { rows.append(("Ascent", elevation(up))) }
-        if let down = trip.descentM { rows.append(("Descent", elevation(down))) }
-        if let outside = trip.outsideC { rows.append(("Outside", snapshot.temperature(outside))) }
+        if let up = trip.ascentM { rows.append(("Ascent", elevation(up), "arrow.up.right")) }
+        if let down = trip.descentM { rows.append(("Descent", elevation(down), "arrow.down.right")) }
+        if let outside = trip.outsideC { rows.append(("Outside", snapshot.temperature(outside), "thermometer.medium")) }
         return rows
     }
 
     private func chargeMetrics(_ charge: Charge, editable: Bool) -> [Metric] {
         var rows: [Metric] = []
-        if let added = charge.kWh { rows.append(("Energy added", quantity(added, unit: "kWh", precision: 2))) }
-        rows.append(("Duration", duration(charge.minutes)))
-        if let from = charge.from { rows.append(("Starting battery", "\(from)%")) }
-        if let to = charge.to { rows.append(("Ending battery", "\(to)%")) }
         if let power = charge.averageKW {
-            rows.append(("Avg. battery power", quantity(power, unit: "kW")))
+            rows.append(("Avg. battery power", quantity(power, unit: "kW"), "bolt.fill"))
         }
         if let used = charge.usedKWh {
-            rows.append(("Est. grid energy", quantity(used, unit: "kWh", precision: 2)))
+            rows.append(("Est. grid energy", quantity(used, unit: "kWh", precision: 2), "powerplug"))
             if let added = charge.kWh, used > 0, (0...used).contains(added) {
-                rows.append(("Est. efficiency", (added / used).formatted(.percent.precision(.fractionLength(0...1)))))
+                rows.append(("Est. efficiency", (added / used).formatted(.percent.precision(.fractionLength(0...1))), "leaf"))
             }
         }
-        if !editable, let cost = charge.cost { rows.append(("Cost", cost.formatted(.number.precision(.fractionLength(2...4))))) }
-        if let outside = charge.outsideC { rows.append(("Outside", snapshot.temperature(outside))) }
+        if !editable, let cost = charge.cost { rows.append(("Cost", cost.formatted(.number.precision(.fractionLength(2...4))), "tag")) }
+        if let outside = charge.outsideC { rows.append(("Outside", snapshot.temperature(outside), "thermometer.medium")) }
         return rows
     }
 
@@ -217,23 +332,23 @@ private struct WeekChart: View {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(reading).fixedSize()
+                    Spacer(minLength: 12)
                     Text(title).font(.subheadline.weight(.medium)).foregroundStyle(Color.detailText).fixedSize()
-                    Spacer()
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(reading)
                     Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
                 }
             }
-            .font(.title2.weight(.semibold)).monospacedDigit()
+            .font(.largeTitle.weight(.semibold)).monospacedDigit()
             .accessibilityElement(children: .combine)
 
             if values.contains(where: { $0 > 0 }) {
                 Chart(days, id: \.day) { day in
                     let name = label(day)
                     let value = amount(day)
-                    BarMark(x: .value("Day", name), y: .value(unit, value ?? 0), width: .ratio(0.65))
-                        .cornerRadius(4)
+                    BarMark(x: .value("Day", name), y: .value(unit, value ?? 0), width: .ratio(0.56))
+                        .cornerRadius(6)
                         .foregroundStyle(Color.accentColor.opacity(selected == nil || selection == name ? 1 : 0.3))
                         .annotation(position: .top) {
                             if value == nil { Text("—").font(.caption).accessibilityHidden(true) }
@@ -254,7 +369,7 @@ private struct WeekChart: View {
                 }
                 .chartYAxis {
                     AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) {
-                        AxisGridLine()
+                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 4]))
                         AxisValueLabel().foregroundStyle(Color.detailText)
                     }
                 }
@@ -264,7 +379,7 @@ private struct WeekChart: View {
                         selection = selection == key ? nil : key
                     }
                 }
-                .frame(height: 132)
+                .frame(height: 152)
             }
             if values.count != days.count {
                 Text("Some days have missing readings.")

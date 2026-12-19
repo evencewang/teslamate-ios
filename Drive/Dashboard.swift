@@ -7,71 +7,43 @@ extension Color {
 struct Dashboard: View {
     let snapshot: Snapshot
     let checkedAt: Date
-    @ScaledMetric(relativeTo: .largeTitle) private var readout = 54.0
+    @ScaledMetric(relativeTo: .largeTitle) private var readout = 38.0
+    @Environment(\.dynamicTypeSize) private var size
+    @State private var showTimestamps = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            VStack(alignment: .leading, spacing: 16) {
+        VStack(spacing: 10) {
+            TimelineView(.periodic(from: .now, by: 60)) { context in
                 ViewThatFits(in: .horizontal) {
-                    HStack { state.fixedSize(); Spacer(); chargingDetails.fixedSize() }
-                    VStack(alignment: .leading, spacing: 6) { state; chargingDetails }
+                    HStack { state.fixedSize(); Spacer(); timestamps(at: context.date).fixedSize() }
+                    VStack(alignment: .leading, spacing: 0) { state; timestamps(at: context.date) }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
+            }
 
+            if snapshot.battery != nil || snapshot.rangeKm != nil {
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .lastTextBaseline, spacing: 16) {
-                        battery.fixedSize()
-                        Spacer(minLength: 0)
-                        range(alignment: .trailing).fixedSize()
+                    if !size.isAccessibilitySize {
+                        HStack(alignment: .firstTextBaseline, spacing: 14) {
+                            battery.fixedSize()
+                            Spacer(minLength: 0)
+                            range.fixedSize()
+                        }
                     }
-                    VStack(alignment: .leading, spacing: 16) {
-                        battery
-                        range(alignment: .leading)
-                    }
+                    VStack(alignment: .leading, spacing: 12) { battery; range }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .monospacedDigit()
-
-                if let battery = snapshot.battery {
-                    ProgressView(value: Double(battery), total: 100)
-                        .tint(Color.accentColor)
-                        .accessibilityHidden(true)
-                } else if snapshot.rangeKm == nil {
-                    Text("No battery reading yet.").foregroundStyle(Color.detailText)
-                }
-                TimelineView(.periodic(from: .now, by: 60)) { context in
-                    timestamps(at: context.date)
-                }
+            } else {
+                Text("No battery reading yet.").foregroundStyle(Color.detailText)
             }
-
-            if let week = snapshot.week, !week.isEmpty {
-                let km = week.compactMap(\.km)
-                let energy = week.compactMap(\.kWh)
-                Divider()
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Last 7 days").font(.headline).accessibilityAddTraits(.isHeader)
-                    ViewThatFits(in: .horizontal) {
-                        HStack {
-                            weekly("Driven", snapshot.distance(km.count == week.count ? km.reduce(0,+) : nil), snapshot.unit).fixedSize()
-                            Spacer(minLength: 20)
-                            weekly("Energy added", energy.count == week.count ? energy.reduce(0,+) : nil, "kWh").fixedSize()
-                        }
-                        VStack(alignment: .leading, spacing: 12) {
-                            weekly("Driven", snapshot.distance(km.count == week.count ? km.reduce(0,+) : nil), snapshot.unit)
-                            weekly("Energy added", energy.count == week.count ? energy.reduce(0,+) : nil, "kWh")
-                        }
-                    }
-                }
-            }
+            Image("DriveCar")
+                .resizable().scaledToFit()
+                .frame(maxWidth: 440)
+                .accessibilityHidden(true)
+            chargingDetails
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 12)
-    }
-
-    private func weekly(_ label: String, _ number: Double?, _ unit: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.subheadline).foregroundStyle(Color.detailText)
-            Text(quantity(number, unit: unit)).font(.title2.weight(.medium)).monospacedDigit()
-        }
-        .accessibilityElement(children: .combine)
+        .frame(maxWidth: .infinity)
     }
 
     private var state: some View {
@@ -96,39 +68,55 @@ struct Dashboard: View {
     @ViewBuilder private var chargingDetails: some View {
         if snapshot.state == "charging" {
             let power = snapshot.powerKW.map { quantity($0, unit: "kW") }
-            let added = snapshot.addedKWh.map { quantity($0, unit: "kWh") + " added" }
+            let added = snapshot.addedKWh.map { "+" + quantity($0, unit: "kWh") }
             if power != nil || added != nil {
-                Text([power, added].compactMap { $0 }.joined(separator: " · "))
-                    .font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+                Text([power, added].compactMap { $0 }.joined(separator: "  ·  "))
+                    .monospacedDigit().font(.subheadline.weight(.medium))
+                    .multilineTextAlignment(.center)
             }
         }
     }
 
     private var battery: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Battery").font(.subheadline).foregroundStyle(Color.detailText)
+        HStack(spacing: 10) {
+            HStack(spacing: 2) {
+                RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(Color.secondary, lineWidth: 1.7)
+                    .overlay(alignment: .leading) {
+                        if let level = snapshot.battery {
+                            GeometryReader { box in
+                                RoundedRectangle(cornerRadius: 2.5)
+                                    .fill(Color.accentColor)
+                                    .frame(width: box.size.width * CGFloat(level) / 100)
+                            }
+                            .padding(3)
+                        }
+                    }
+                    .frame(width: 39, height: 22)
+                Capsule().fill(Color.secondary).frame(width: 3, height: 8)
+            }
             Text(snapshot.battery.map { "\($0)%" } ?? "—")
                 .font(.system(size: readout, weight: .semibold))
-                .lineLimit(1).minimumScaleFactor(0.6)
+                .lineLimit(1).minimumScaleFactor(0.55)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Battery")
         .accessibilityValue(snapshot.battery.map { "\($0) percent" } ?? "Unavailable")
     }
 
-    private func range(alignment: HorizontalAlignment) -> some View {
+    private var range: some View {
         let title = (snapshot.rangeKind ?? "Rated") + " range"
         let distance = snapshot.distance(snapshot.rangeKm)
-        return VStack(alignment: alignment, spacing: 2) {
-            Text(title).font(.subheadline).foregroundStyle(Color.detailText)
+        return VStack(alignment: .trailing, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(distance?.formatted(.number.precision(.fractionLength(0))) ?? "—")
                     .font(.system(size: readout, weight: .medium))
                 if distance != nil {
-                    Text(snapshot.unit).font(.title2.weight(.medium))
+                    Text(snapshot.unit).font(.title3.weight(.medium)).foregroundStyle(Color.detailText)
                 }
             }
-            .lineLimit(1).minimumScaleFactor(0.6)
+            .lineLimit(1).minimumScaleFactor(0.55)
+            if snapshot.rangeKind != nil { Text(title).font(.caption).foregroundStyle(Color.detailText) }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
@@ -136,26 +124,99 @@ struct Dashboard: View {
     }
 
     private func timestamps(at now: Date) -> some View {
-        func age(_ date: Date) -> String {
-            if abs(now.timeIntervalSince(date)) < 60 { return "just now" }
-            return date.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
+        let date = snapshot.recordedAt ?? checkedAt
+        let age = abs(now.timeIntervalSince(date)) < 60
+            ? "just now" : date.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
+        let stale = snapshot.recordedAt.map { now.timeIntervalSince($0) > 30 * 60 } ?? false
+        let title = stale ? "Stale reading · \(age)" : (snapshot.recordedAt == nil ? "Checked \(age)" : age)
+        let format = Date.FormatStyle(timeZone: snapshot.timeZone)
+            .month(.abbreviated).day().year().hour().minute().second().timeZone(.specificName(.short))
+        return Button {
+            showTimestamps = true
+        } label: {
+            Label(title, systemImage: stale ? "clock.badge.exclamationmark" : "clock")
+                .font(.footnote.weight(stale ? .semibold : .regular))
+                .foregroundStyle(stale ? Color.primary : Color.detailText)
+                .frame(minHeight: 44)
         }
-        let checked = Text("Checked \(age(checkedAt))")
-        return Group {
-            if let time = snapshot.recordedAt {
-                let stale = now.timeIntervalSince(time) > 30 * 60
-                let reading = (stale ? Text("Stale reading · \(age(time))") : Text("Recorded \(age(time))"))
-                    .fontWeight(stale ? .semibold : .regular)
-                    .foregroundStyle(stale ? Color.primary : Color.detailText)
-                ViewThatFits(in: .horizontal) {
-                    HStack { reading.fixedSize(); Spacer(); checked.fixedSize() }
-                    VStack(alignment: .leading, spacing: 4) { reading; checked }
-                }
+        .buttonStyle(.plain)
+        .accessibilityLabel(snapshot.recordedAt != nil && !stale ? "Recorded \(age)" : title)
+        .accessibilityHint("Shows recording and refresh times.")
+        .accessibilityIdentifier("reading-time")
+        .popover(isPresented: $showTimestamps) {
+            let times = VStack(alignment: .leading, spacing: 14) {
+                if let recorded = snapshot.recordedAt { timestamp("Recorded", recorded.formatted(format)) }
+                timestamp("Checked", checkedAt.formatted(format))
+            }
+            .padding()
+            if size.isAccessibilitySize {
+                ScrollView { times }
+                    .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
             } else {
-                checked
+                times.fixedSize(horizontal: false, vertical: true)
+                    .presentationCompactAdaptation(.popover)
             }
         }
-        .font(.footnote).foregroundStyle(Color.detailText)
+    }
+
+    private func timestamp(_ name: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(name).font(.caption).foregroundStyle(Color.detailText)
+            Text(value).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name).accessibilityValue(value)
+    }
+}
+
+struct WeekSummary: View {
+    let snapshot: Snapshot
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        if let week = snapshot.week, !week.isEmpty {
+            let layout = size >= .xxLarge ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Last 7 days").font(.headline).accessibilityAddTraits(.isHeader)
+                layout {
+                    summary("Driven", "road.lanes", week.map { snapshot.distance($0.km) }, snapshot.unit)
+                    summary("Energy added", "bolt.fill", week.map(\.kWh), "kWh")
+                }
+            }
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func summary(_ label: String, _ icon: String, _ days: [Double?], _ unit: String) -> some View {
+        let values = days.compactMap { $0 }
+        let total = values.count == days.count ? values.reduce(0, +) : nil
+        let peak = values.max() ?? 0
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 7) {
+                Image(systemName: icon).foregroundStyle(Color.accentColor)
+                Text(total == nil ? "—" : quantity(total, unit: unit))
+                    .font(.headline).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(alignment: .bottom, spacing: 5) {
+                ForEach(days.indices, id: \.self) { index in
+                    if let value = days[index] {
+                        let height = peak > 0 ? 32 * value / peak : 0
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(Color.accentColor.opacity(value == 0 ? 0.22 : 0.85))
+                            .frame(height: max(2, height))
+                    } else {
+                        Image(systemName: "questionmark").font(.caption2).frame(maxWidth: .infinity)
+                    }
+                }
+            }
+            .frame(height: 32, alignment: .bottom)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(quantity(total, unit: unit))
     }
 }
 
@@ -185,16 +246,19 @@ extension Snapshot {
 }
 
 extension Vehicle {
+    fileprivate var tireUnit: String { pressureUnit == "psi" ? "psi" : "bar" }
+
+    fileprivate func tire(_ bar: Double?) -> String {
+        guard let bar else { return "—" }
+        let psi = pressureUnit == "psi"
+        let pressure = Measurement(value: bar, unit: UnitPressure.bars)
+        let value = psi ? pressure.converted(to: .poundsForcePerSquareInch).value : bar
+        return value.formatted(.number.precision(.fractionLength(psi ? 1 : 2)))
+    }
+
     func pressure(_ left: Double?, _ right: Double?) -> String? {
         guard left != nil || right != nil else { return nil }
-        let psi = pressureUnit == "psi"
-        func tire(_ bar: Double?) -> String {
-            guard let bar else { return "—" }
-            let pressure = Measurement(value: bar, unit: UnitPressure.bars)
-            let value = psi ? pressure.converted(to: .poundsForcePerSquareInch).value : bar
-            return value.formatted(.number.precision(.fractionLength(psi ? 1 : 2)))
-        }
-        return tire(left) + " / " + tire(right) + (psi ? " psi" : " bar")
+        return tire(left) + " / " + tire(right) + " " + tireUnit
     }
 }
 
@@ -216,23 +280,108 @@ func metricRow(_ title: String, _ reading: String) -> some View {
 struct VehicleDetails: View {
     let snapshot: Snapshot
     let vehicle: Vehicle
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         let rows = metrics
-        if !rows.isEmpty {
-            VStack(alignment: .leading, spacing: 9) {
-                Divider().padding(.bottom, 6)
-                Text("Vehicle").font(.headline).accessibilityAddTraits(.isHeader)
-                if let time = vehicle.sampledAt {
-                    Text(time.formatted(Date.FormatStyle(timeZone: snapshot.timeZone).month(.abbreviated).day().hour().minute()))
-                        .font(.footnote).foregroundStyle(Color.detailText)
+        let hasTemperature = vehicle.insideC != nil || vehicle.outsideC != nil
+        let front = vehicle.pressure(vehicle.frontLeftBar, vehicle.frontRightBar)
+        let rear = vehicle.pressure(vehicle.rearLeftBar, vehicle.rearRightBar)
+        if hasTemperature || front != nil || rear != nil || !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 16) {
+                Divider()
+                ViewThatFits(in: .horizontal) {
+                    HStack { heading.fixedSize(); Spacer(); sampleTime.fixedSize() }
+                    VStack(alignment: .leading) { heading; sampleTime }
                 }
-                ForEach(rows, id: \.label) { row in
-                    metricRow(row.label, row.value)
+                if hasTemperature {
+                    let layout = size >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout())
+                    layout {
+                        temperature(vehicle.insideC, "Cabin", "car.side")
+                        temperature(vehicle.outsideC, "Outside", "thermometer.medium")
+                    }
+                }
+                if front != nil || rear != nil {
+                    if size.isAccessibilitySize {
+                        if let front { metricRow("Front tires · L / R", front) }
+                        if let rear { metricRow("Rear tires · L / R", rear) }
+                    } else {
+                        tires
+                    }
+                }
+                if !rows.isEmpty {
+                    DisclosureGroup {
+                        VStack(spacing: 12) {
+                            ForEach(rows, id: \.label) { row in metricRow(row.label, row.value) }
+                        }
+                        .font(.subheadline).padding(.vertical, 10)
+                    } label: {
+                        Label("Vehicle details", systemImage: "info.circle").frame(minHeight: 44)
+                    }
                 }
             }
-            .font(.subheadline)
         }
+    }
+
+    private var heading: some View {
+        Text("Vehicle").font(.headline).accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private var sampleTime: some View {
+        if let time = vehicle.sampledAt {
+            Text(time.formatted(Date.FormatStyle(timeZone: snapshot.timeZone).month(.abbreviated).day().hour().minute()))
+                .font(.footnote).foregroundStyle(Color.detailText)
+        }
+    }
+
+    @ViewBuilder private func temperature(_ degrees: Double?, _ title: String, _ icon: String) -> some View {
+        if let degrees {
+            HStack(spacing: 10) {
+                Image(systemName: icon).font(.title3).foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.caption).foregroundStyle(Color.detailText)
+                    Text(snapshot.temperature(degrees)).font(.headline).monospacedDigit()
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore).accessibilityLabel(title)
+            .accessibilityValue(snapshot.temperature(degrees))
+        }
+    }
+
+    private var tires: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Tire pressure", systemImage: "tirepressure")
+                Spacer()
+                Text(vehicle.tireUnit)
+            }
+            .font(.subheadline.weight(.medium)).foregroundStyle(Color.detailText)
+            ZStack {
+                Image("DriveTop")
+                    .resizable().scaledToFit().frame(height: 178).accessibilityHidden(true)
+                VStack(spacing: 0) {
+                    axle("Front tires · L / R", vehicle.frontLeftBar, vehicle.frontRightBar)
+                    axle("Rear tires · L / R", vehicle.rearLeftBar, vehicle.rearRightBar)
+                }
+                .frame(height: 178)
+                .environment(\.layoutDirection, .leftToRight)
+            }
+        }
+        .padding(16)
+        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func axle(_ label: String, _ left: Double?, _ right: Double?) -> some View {
+        HStack(spacing: 94) {
+            HStack(spacing: 8) { Text(vehicle.tire(left)); Rectangle().fill(.quaternary).frame(height: 1) }
+            HStack(spacing: 8) { Rectangle().fill(.quaternary).frame(height: 1); Text(vehicle.tire(right)) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .font(.headline).monospacedDigit()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(vehicle.pressure(left, right) ?? "Unavailable")
     }
 
     private var metrics: [(label: String, value: String)] {
@@ -246,12 +395,8 @@ struct VehicleDetails: View {
             ("Expected finish", vehicle.finishAt?.formatted(finish)),
             ("Charge cable", vehicle.pluggedIn.map { $0 ? "Connected" : "Disconnected" }),
             ("Doors", vehicle.locked.map { $0 ? "Locked" : "Unlocked" }),
-            ("Cabin", vehicle.insideC.map(snapshot.temperature)),
-            ("Outside", vehicle.outsideC.map(snapshot.temperature)),
             ("Odometer", snapshot.odometer == nil ? snapshot.distance(vehicle.odometerKm).map { quantity($0, unit: snapshot.unit, precision: 0) } : nil),
-            ("Software", vehicle.version),
-            ("Front tires · L / R", vehicle.pressure(vehicle.frontLeftBar, vehicle.frontRightBar)),
-            ("Rear tires · L / R", vehicle.pressure(vehicle.rearLeftBar, vehicle.rearRightBar))
+            ("Software", vehicle.version)
         ]
         return rows.compactMap { label, value in value.map { (label, $0) } }
     }
@@ -260,40 +405,59 @@ struct VehicleDetails: View {
 struct OdometerDetails: View {
     let snapshot: Snapshot
     let reading: Odometer
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         let date = Date.FormatStyle(timeZone: snapshot.timeZone).month(.abbreviated).day().year()
-        VStack(alignment: .leading, spacing: 9) {
-            Divider().padding(.bottom, 6)
+        let comparing = reading.latestAt > reading.firstAt
+        let stacked = size >= .xxLarge
+        let columns = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+        VStack(alignment: .leading, spacing: 14) {
+            Divider()
             Text("Odometer").font(.headline).accessibilityAddTraits(.isHeader)
-            Text(reading.latestAt.formatted(date.hour().minute()))
-                .font(.footnote).foregroundStyle(Color.detailText)
-            line("Latest reading", reading.latestKm)
-            line("First logged · " + reading.firstAt.formatted(date), reading.firstKm)
-            if reading.latestAt > reading.firstAt {
-                line("Since logging began", reading.increase)
-                line("Logged trips", reading.loggedKm)
-                line("Gap", reading.gap)
+            columns {
+                if comparing {
+                    milestone("First logged", reading.firstKm, reading.firstAt.formatted(date), .leading)
+                }
+                milestone("Latest reading", reading.latestKm, reading.latestAt.formatted(date.hour().minute()),
+                          !comparing || stacked ? .leading : .trailing)
+            }
+            if comparing {
+                if reading.increase > 0 && reading.gap >= 0 {
+                    ProgressView(value: reading.loggedKm, total: reading.increase)
+                        .tint(Color.accentColor).accessibilityHidden(true)
+                }
+                metricRow("Since logging began", amount(reading.increase))
+                metricRow("Logged trips", amount(reading.loggedKm))
+                metricRow("Gap", amount(reading.gap))
                 if reading.estimatedTrips > 0 {
-                    line("Est. distance in gaps", reading.estimatedKm)
-                    Text("Estimated from readings before and after each missing distance. Logged trips exclude these estimates.")
-                        .font(.footnote).foregroundStyle(Color.detailText)
+                    Label("\(amount(reading.estimatedKm)) estimated between readings", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                        .foregroundStyle(Color.detailText)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Est. distance in gaps").accessibilityValue(amount(reading.estimatedKm))
                 }
                 if reading.missingTrips > reading.estimatedTrips {
-                    Text("Some trips lack enough readings for an estimate.")
-                        .font(.footnote).foregroundStyle(Color.detailText)
+                    Text("Some trips lack enough readings for an estimate.").foregroundStyle(Color.detailText)
                 }
                 if reading.gap < -0.01 {
                     Text("Logged trips exceed the odometer change. Check for overlapping records.")
-                        .font(.footnote).foregroundStyle(Color.detailText)
+                        .foregroundStyle(Color.detailText)
                 }
             }
         }
         .font(.subheadline)
     }
 
-    private func line(_ title: String, _ km: Double) -> some View {
-        let amount = quantity(snapshot.distance(abs(km) < 0.005 ? 0 : km), unit: snapshot.unit, precision: 2)
-        return metricRow(title, amount)
+    private func milestone(_ label: String, _ km: Double, _ date: String, _ edge: HorizontalAlignment) -> some View {
+        VStack(alignment: edge, spacing: 4) {
+            Text(label).font(.caption).foregroundStyle(Color.detailText)
+            Text(amount(km)).font(.headline).monospacedDigit()
+            Text(date).font(.caption).foregroundStyle(Color.detailText)
+        }
+        .frame(maxWidth: .infinity, alignment: Alignment(horizontal: edge, vertical: .top))
+    }
+
+    private func amount(_ km: Double) -> String {
+        quantity(snapshot.distance(abs(km) < 0.005 ? 0 : km), unit: snapshot.unit, precision: 2)
     }
 }

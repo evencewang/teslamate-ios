@@ -22,8 +22,8 @@ import XCTest
         app.buttons["History add-on"].tap()
         app.buttons["Try demo"].tap()
         XCTAssertTrue(app.staticTexts["Demo data"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["Battery"].exists)
-        XCTAssertTrue(app.staticTexts["Rated range"].exists)
+        XCTAssertTrue(app.otherElements["Battery"].exists)
+        XCTAssertTrue(app.otherElements["Rated range"].exists)
         XCTAssertTrue(app.staticTexts["Vehicle"].exists)
         app.tabBars.buttons["Trips"].tap()
         XCTAssertTrue(app.staticTexts["Recent trips"].waitForExistence(timeout: 3))
@@ -38,6 +38,28 @@ import XCTest
         XCTAssertTrue(app.buttons["Try demo"].waitForExistence(timeout: 10))
         try app.performAccessibilityAudit(for: .elementDetection)
         try app.performAccessibilityAudit(for: .all.subtracting(.elementDetection))
+    }
+
+    func testOverviewShortcutsOpenOnlyTheSelectedDetail() {
+        launch("trips")
+        XCTAssertTrue(app.buttons["last-trip"].waitForExistence(timeout: 8))
+        app.buttons["reading-time"].tap()
+        XCTAssertTrue(app.otherElements["Recorded"].waitForExistence(timeout: 4))
+        let recorded = app.otherElements["Recorded"]
+        let checked = app.otherElements["Checked"]
+        XCTAssertLessThan(recorded.frame.maxY, checked.frame.minY)
+        XCTAssertNotEqual(recorded.value as? String, checked.value as? String)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.61)).tap()
+        app.buttons["last-trip"].tap()
+        XCTAssertTrue(app.buttons["trip-map-preview"].waitForExistence(timeout: 6))
+        app.navigationBars["Trip details"].buttons.firstMatch.tap()
+        app.buttons["last-charge"].tap()
+        XCTAssertTrue(app.navigationBars["Charge details"].waitForExistence(timeout: 4))
+        app.navigationBars["Charge details"].buttons.firstMatch.tap()
+        app.buttons["vehicle-location"].tap()
+        XCTAssertTrue(app.navigationBars["Demo map"].waitForExistence(timeout: 5))
+        app.navigationBars["Demo map"].buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["vehicle-controls"].waitForExistence(timeout: 4))
     }
 
     func testHistoryAccessibility() throws {
@@ -117,7 +139,7 @@ import XCTest
         preview.tap()
         XCTAssertTrue(app.buttons["Recenter"].waitForExistence(timeout: 6))
         app.buttons["Done"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["Est. energy used"].exists)
+        XCTAssertEqual(app.otherElements["Est. energy used"].value as? String, "10.2 kWh")
         app.tabBars.buttons["Charges"].tap()
         app.buttons.matching(identifier: "charge-row").firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Charge details"].waitForExistence(timeout: 5))
@@ -179,10 +201,55 @@ import XCTest
         XCTAssertTrue((app.otherElements["Front tires · L / R"].value as? String)?.contains("psi") == true)
     }
 
+    func testVehicleControlsAreExplicitAndSimulatedInDemo() throws {
+        launch("trips")
+        let entry = app.buttons["vehicle-controls"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 6))
+        entry.tap()
+        XCTAssertTrue(app.navigationBars["Controls"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Demo only'")).firstMatch.exists)
+        XCTAssertFalse(app.buttons["fleet-connect"].exists)
+        XCTAssertLessThan(app.buttons["fleet-frunk"].frame.midY, app.buttons["fleet-trunk"].frame.midY)
+        XCTAssertTrue(app.buttons["fleet-lock"].isHittable)
+        XCTAssertTrue(app.buttons["fleet-unlock"].isHittable)
+        try app.performAccessibilityAudit(for: [.hitRegion, .sufficientElementDescription, .textClipped, .trait])
+        app.buttons["fleet-unlock"].tap()
+        XCTAssertTrue(app.alerts["Unlock doors?"].waitForExistence(timeout: 3))
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertFalse(app.staticTexts["Simulated. No command sent."].exists)
+        app.buttons["fleet-lock"].tap()
+        app.alerts.buttons["Simulate"].tap()
+        XCTAssertTrue(app.staticTexts["Simulated. No command sent."].waitForExistence(timeout: 4))
+        app.navigationBars["Controls"].buttons.firstMatch.tap()
+        entry.tap()
+        XCTAssertTrue(app.staticTexts["Simulated. No command sent."].waitForExistence(timeout: 4))
+        let limit = app.buttons["fleet-chargeLimit"]
+        if !limit.isHittable { app.swipeUp() }
+        XCTAssertTrue(limit.isHittable)
+        limit.tap()
+        XCTAssertTrue(app.alerts["Set charge limit to 80%?"].waitForExistence(timeout: 3))
+        app.alerts.buttons["Cancel"].tap()
+        app.swipeUp()
+        let slider = app.sliders["fleet-limit-stepper"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 3))
+        slider.adjust(toNormalizedSliderPosition: 0.25)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        let selected = try XCTUnwrap(slider.value as? String)
+        XCTAssertNotEqual(selected, "80%")
+        XCTAssertEqual(limit.label, "Set charge limit to \(selected)")
+        limit.tap()
+        XCTAssertTrue(app.alerts["Set charge limit to \(selected)?"].waitForExistence(timeout: 3))
+        app.alerts.buttons["Cancel"].tap()
+        for name in ["trunk","frunk","ventWindows","closeWindows","flashLights","honk"] {
+            XCTAssertTrue(app.buttons["fleet-" + name].exists)
+        }
+        try app.performAccessibilityAudit(for: [.hitRegion, .sufficientElementDescription, .textClipped, .trait])
+    }
+
     func testStaleOfflineAndEmptyStates() {
         launch("offline")
         XCTAssertTrue(app.staticTexts["Demo data"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Stale reading'")).firstMatch.exists)
+        XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS 'Stale reading'")).firstMatch.exists)
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Offline'")).firstMatch.exists)
         app.tabBars.buttons["Charges"].tap()
         XCTAssertTrue(app.staticTexts["History unavailable"].waitForExistence(timeout: 3))

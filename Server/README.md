@@ -6,6 +6,8 @@ Atrium Drive’s Standard mode works without this service. The add-on supplies v
 
 [Optional CAD cost editing](#optional-cad-cost-editing) lets one approved Cloudflare Access user set the total for a completed charge. Grafana reads the same TeslaMate field. The reader stays read-only.
 
+[Optional vehicle controls](../Commands/README.md) run in a separate service with no database connection. They require owner authorization and virtual key pairing on iPhone. History and CAD cost editing work independently of controls and need no Fleet API setup.
+
 **Maps use existing TeslaMate routes.** Opening a drive loads its track inline from `GET /drive/<id>/gpx`. Tapping **Vehicle location** requests the last position from `GET /?locale=en`. Both actions require an Access session. Keep these routes pointed at TeslaMate behind the same policy. The add-on gets no GPS column grants. See [map privacy](../README.md#maps) for how the app handles coordinates and OpenFreeMap tile requests.
 
 ## Reading the endpoint without the app
@@ -17,6 +19,7 @@ Any client authenticated to the same Access application can read the JSON snapsh
 | `state`, `battery`, `rangeKm`, `recordedAt` | Vehicle state, charge percentage, rated range in kilometers and when the battery was sampled |
 | `powerKW`, `addedKWh` | Charging power and energy added in the active session, when available |
 | `unit`, `zone` | Preferred distance display unit (`km` or `mi`) and server time zone. Distances in JSON are always kilometers. |
+| `controlsCarID` | Numeric TeslaMate car ID when the reader’s controls setting matches the sole enabled car. Otherwise `null` or absent. This advertises controls to the app and grants no permissions. |
 | `vehicle` | Last full sample time (`sampledAt`), odometer, estimated range, temperatures, speed while driving and four tire pressures, where available. Values use km, km/h, °C and bar. `temperatureUnit` and `pressureUnit` specify display preferences. |
 | `odometer` | First and latest valid readings (`firstAt`, `firstKm`, `latestAt`, `latestKm`), measured trip distance (`loggedKm`), trips missing a distance (`missingTrips`) and the subset that could be estimated (`estimatedTrips`, `estimatedKm`). Includes streaming readings. |
 | `week[]` | Seven local days ending today, oldest first. Each `day` starts at local midnight. `km` and `kWh` count completed sessions by end date. |
@@ -292,7 +295,7 @@ After success remove `cost-password` and the `CF_COST_EMAIL_SHA256` line in `.en
 
 ## Remove the add-on
 
-If installed, [disable cost editing](#disable-cost-editing) first. Switch back to the standard dashboard and remove only the new tunnel rule. From `Server`, use the same shell helpers as above. These commands assume the roles and schema are dedicated to this add-on. They leave the TeslaMate tables intact.
+If installed, [disconnect and disable controls](../Commands/README.md#disconnect-or-change-cars) and [disable cost editing](#disable-cost-editing) first. Switch back to the standard dashboard and remove the snapshot tunnel rule. From `Server`, use the same shell helpers as above. These commands assume the roles and schema are dedicated to this add-on. They leave the TeslaMate tables intact.
 
 ```bash
 docker compose -p atrium-drive down

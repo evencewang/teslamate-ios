@@ -29,6 +29,7 @@ extension Charge {
 struct ChargeCost: View {
     let charge: Charge
     @Environment(DriveStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var size
     @State private var draft: Draft?
 
     // Keep the original price for the conflict check even if the dashboard refreshes.
@@ -38,18 +39,31 @@ struct ChargeCost: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Divider()
-            if let cost = charge.cost {
-                metricRow("Cost", cad(cost))
-                ChargeRate(charge: charge, total: cost)
+        let layout = size >= .xxLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            if let total = charge.cost {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(cad(total)).font(.title3.weight(.semibold))
+                        .accessibilityLabel("Cost").accessibilityValue(cad(total))
+                    ChargeRate(charge: charge, total: total, showEnergy: false)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Button(charge.cost == nil ? "Add cost" : "Edit cost") {
+            Button {
                 draft = Draft(charge: charge)
+            } label: {
+                Label(charge.cost == nil ? "Add cost" : "Edit cost",
+                      systemImage: charge.cost == nil ? "plus.circle.fill" : "pencil")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 44)
             }
-            .frame(minHeight: 44)
+            .layoutPriority(1)
             .disabled(store.busy)
         }
+        .padding(.horizontal, 16).padding(.vertical, charge.cost == nil ? 6 : 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.08), in: .rect(cornerRadius: 16))
         .monospacedDigit()
         .sheet(item: $draft) { draft in
             CostEditor(original: draft.charge).coveredWhenInactive()
@@ -60,14 +74,25 @@ struct ChargeCost: View {
 private struct ChargeRate: View {
     let charge: Charge
     let total: Double?
+    let showEnergy: Bool
 
     var body: some View {
         if let energy = charge.pricingEnergy {
+            let basis = "\(energy.label) · \(quantity(energy.kWh, unit: "kWh", precision: 3))"
             if let total, let value = charge.pricePerKWh(total: total) {
-                metricRow("Cost per kWh", quantity(value, unit: "CAD/kWh", precision: 4))
+                let rate = quantity(value, unit: "CAD/kWh", precision: 4)
+                HStack(spacing: 5) {
+                    Image(systemName: "bolt.fill").foregroundStyle(Color.accentColor)
+                    Text(rate)
+                }
+                .font(.subheadline.weight(.medium)).monospacedDigit()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Cost per kWh").accessibilityValue(rate)
+                .accessibilityHint(showEnergy ? "" : basis)
             }
-            Text("\(energy.label) · \(quantity(energy.kWh, unit: "kWh", precision: 3))")
-                .font(.footnote).foregroundStyle(Color.detailText)
+            if showEnergy {
+                Text(basis).font(.footnote).foregroundStyle(Color.detailText)
+            }
         } else {
             Text("No energy reading for a per-kWh rate.").font(.footnote).foregroundStyle(Color.detailText)
         }
@@ -95,18 +120,24 @@ private struct CostEditor: View {
         return NavigationStack {
             Form {
                 Section {
-                    TextField("Total in CAD", text: $input)
-                        .keyboardType(.decimalPad).focused($focused)
-                        .accessibilityIdentifier("charge-cost-input")
-                        .disabled(saving)
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text("CAD").font(.headline).foregroundStyle(Color.detailText)
+                        TextField("0.00", text: $input)
+                            .font(.largeTitle.weight(.semibold)).monospacedDigit()
+                            .keyboardType(.decimalPad).focused($focused)
+                            .accessibilityLabel("Total in CAD")
+                            .accessibilityIdentifier("charge-cost-input")
+                            .disabled(saving)
+                    }
+                    .padding(.vertical, 6)
                     if !input.isEmpty && cents == nil {
                         Text("Enter 0 to 9999.99 CAD with up to two decimal places.").font(.footnote)
                     }
-                    ChargeRate(charge: original, total: total)
+                    ChargeRate(charge: original, total: total, showEnergy: true)
                 } header: {
-                    Text("Total in CAD")
+                    Text("Charge total")
                 } footer: {
-                    Text(store.isDemo ? "Demo changes last until you exit the demo."
+                    Text(store.isDemo ? "Demo only. Changes reset on exit."
                          : "Saves this charge’s total to TeslaMate.")
                 }
                 if let failure {

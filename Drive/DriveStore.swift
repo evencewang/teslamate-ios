@@ -13,6 +13,7 @@ final class DriveStore {
     private(set) var busy = false
     private(set) var message: String?
     private(set) var needsSignIn = false
+    private(set) var fleet: FleetStore?
     private let vault: Vault
     private let fetch: (Reader, String?) async throws -> Snapshot
     private var lastAttempt: Date?
@@ -69,10 +70,11 @@ final class DriveStore {
         checkedAt = .now
         reading = .demo()
         reading?.editCosts = true
+        fleet = FleetStore(self)
     }
 
     func disconnect() {
-        guard !busy else { return }
+        guard !busy, fleet?.busy != true else { return }
         if !isDemo {
             do { try vault.delete() } catch {
                 message = "Couldn’t remove the saved connection. Unlock your phone and try again."
@@ -83,6 +85,7 @@ final class DriveStore {
         }
         isDemo = false
         connection = nil
+        fleet = nil
         reading = nil
         checkedAt = nil
         message = nil
@@ -170,6 +173,11 @@ final class DriveStore {
             connection = current
             source = current.source
             reading = snapshot
+            if current.source == .history, current.validToken != nil, let car = snapshot.controlsCarID {
+                if fleet?.car != car { fleet = FleetStore(self) }
+            } else {
+                fleet = nil
+            }
             checkedAt = now
             needsSignIn = false
             try vault.save(current)
