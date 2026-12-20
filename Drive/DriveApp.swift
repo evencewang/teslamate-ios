@@ -114,6 +114,11 @@ struct RootView: View {
             }
         }
         .environment(store)
+        .task(id: store.fleet?.wakeRetryAt) {
+            guard let fleet = store.fleet, let until = fleet.wakeRetryAt else { return }
+            do { try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow))) } catch { return }
+            fleet.finishWakeWait(at: until)
+        }
         .onChange(of: store.reading == nil) { _, disconnected in
             if disconnected { section = .overview }
         }

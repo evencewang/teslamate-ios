@@ -43,6 +43,7 @@ type controls struct {
 	mu                  sync.Mutex
 	pending             intent
 	blockedUntil        time.Time
+	wakeAfter           time.Time
 	confirmed           bool
 }
 
@@ -61,6 +62,8 @@ type request struct {
 type reply struct {
 	Linked          bool   `json:"linked"`
 	RequiresPairing bool   `json:"requiresPairing,omitempty"`
+	WakeSupported   bool   `json:"wakeSupported,omitempty"`
+	WakeRetryAfter  int    `json:"wakeRetryAfter,omitempty"`
 	Domain          string `json:"domain"`
 	KeyID           string `json:"keyID"`
 	Expires         int64  `json:"expires,omitempty"`
@@ -176,6 +179,9 @@ func (s *controls) run(ctx context.Context, subject string, req request) (reply,
 		if (wanted.operation == "command" || wanted.operation == "disconnect") != s.account.linked(subject) {
 			return deny("signIn")
 		}
+		if wanted.action == "wake" && time.Now().Before(s.wakeAfter) {
+			return reply{}, &commandError{code: "wakePending", retryAfter: int(time.Until(s.wakeAfter).Seconds()) + 1}
+		}
 		if req.Operation == "challenge" {
 			s.pending = s.challenge(subject, wanted)
 			result.Nonce, result.Expires = s.pending.nonce, s.pending.expires.Unix()
@@ -222,15 +228,26 @@ func (s *controls) run(ctx context.Context, subject string, req request) (reply,
 		if token == "" || ctx.Err() != nil {
 			return deny("unavailable")
 		}
-		if err = s.send(ctx, token, ticket.action, ticket.value); err != nil {
+		err = s.send(ctx, token, ticket.action, ticket.value)
+		var problem *commandError
+		if ticket.action == "wake" && (err == nil || errors.As(err, &problem) && problem.code == "unconfirmed") {
+			s.wakeAfter = time.Now().Add(time.Minute)
+		}
+		if err != nil {
 			return reply{}, err
 		}
-		s.confirmed = true
+		if ticket.action != "wake" {
+			s.confirmed = true
+		}
 	default:
 		return deny("rejected")
 	}
 	result.Linked = s.account.linked(subject)
 	result.RequiresPairing = result.Linked && !s.confirmed
+	result.WakeSupported = result.Linked
+	if result.Linked && time.Now().Before(s.wakeAfter) {
+		result.WakeRetryAfter = int(time.Until(s.wakeAfter).Seconds()) + 1
+	}
 	if time.Now().Before(s.blockedUntil) {
 		result.RetryAfter = int(time.Until(s.blockedUntil).Seconds()) + 1
 	}

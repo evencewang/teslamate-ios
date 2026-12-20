@@ -286,6 +286,30 @@ import XCTest
         }
     }
 
+    func testWakeButtonIsExplicitAndKeepsTheLastKnownReading() throws {
+        launch("asleep")
+        let entry = app.buttons["vehicle-controls"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 8))
+        entry.tap()
+        let wake = app.buttons["fleet-wake"]
+        XCTAssertTrue(wake.waitForExistence(timeout: 5))
+        XCTAssertTrue(wake.isHittable)
+        XCTAssertGreaterThanOrEqual(wake.frame.height, 44)
+        let state = app.descendants(matching: .any)["status-vehicle"]
+        XCTAssertEqual(state.value as? String, "Asleep")
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        try app.performAccessibilityAudit(for: [.hitRegion, .sufficientElementDescription, .textClipped, .trait])
+        wake.tap()
+        XCTAssertTrue(app.alerts["Wake vehicle?"].waitForExistence(timeout: 3))
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertFalse(app.staticTexts["Simulated. No command sent."].exists)
+        wake.tap()
+        app.alerts.buttons["Simulate"].tap()
+        XCTAssertTrue(app.staticTexts["Simulated. No command sent."].waitForExistence(timeout: 4))
+        XCTAssertEqual(state.value as? String, "Asleep")
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
     func testVehicleControlsAreExplicitAndSimulatedInDemo() throws {
         launch("trips")
         let entry = app.buttons["vehicle-controls"]
@@ -297,6 +321,7 @@ import XCTest
         XCTAssertEqual(app.descendants(matching: .any)["status-locks"].value as? String, "Locked")
         XCTAssertEqual(app.descendants(matching: .any)["status-windows"].value as? String, "Closed")
         XCTAssertFalse(app.buttons["fleet-connect"].exists)
+        XCTAssertFalse(app.buttons["fleet-wake"].exists)
         XCTAssertFalse(app.buttons["fleet-pair"].exists)
         XCTAssertFalse(app.buttons["fleet-connection"].exists)
         XCTAssertFalse(app.buttons["fleet-disconnect"].exists)

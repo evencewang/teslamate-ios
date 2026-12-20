@@ -65,7 +65,9 @@ The [separate command service](Commands/README.md) supports one owner and one ca
 
 Tap the controls around the car for locks, windows, trunks, lights and the horn. Climate and charging show last-known readings above the **Start** and **Stop** controls. The two sliders select a proposed cabin temperature or charge limit. Tap **Set** to review it. Every live command requires a confirmation and fresh Face ID, Touch ID or passcode approval. The server checks your iPhone’s signature for that exact action. Linking and disconnecting require approval too.
 
-Fleet commands may incur charges. Atrium Drive sends no wake requests, collects no background Fleet data and never retries automatically. If confirmation times out, check the vehicle before trying again.
+If the car is asleep, tap **Wake vehicle**, confirm **Wake** and authenticate. The button also appears after a command reports the car is asleep or unreachable. When the last reading says awake, look in **Controls → •••**. Allow [up to a minute to reconnect](https://developer.tesla.com/docs/fleet-api/getting-started/best-practices). Wait for a fresh TeslaMate reading, then start climate or repeat the intended action yourself.
+
+[Tesla bills wakes separately](https://developer.tesla.com/docs/fleet-api/billing-and-limits). Opening or refreshing the app never wakes the car. Atrium Drive collects no background Fleet data and never retries a command automatically. If confirmation times out, check the vehicle before trying again.
 
 ## Run on iPhone or in Simulator
 

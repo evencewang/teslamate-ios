@@ -38,7 +38,7 @@ private let oauth = "https://auth.tesla.com/oauth2/v3/authorize?client_id=fixtur
             self.calls.append(req)
             if req.op == "finish" { self.linked = true }
             if req.op == "disconnect" { self.linked = false }
-            var reply = FleetReply(linked: self.linked, domain: "keys.example.org", keyID: keyID)
+            var reply = FleetReply(linked: self.linked, wakeSupported: true, domain: "keys.example.org", keyID: keyID)
             switch req.op {
             case "status":
                 XCTAssertNil(req.signature)
@@ -129,6 +129,10 @@ final class FleetStoreTests: XCTestCase {
         XCTAssertEqual(attempts, 5)
     }
 
+    private func report(state: String = "online", locked: Bool? = nil, feedAt: Date? = nil) -> Snapshot {
+        Snapshot(unit: "km", state: state, status: VehicleStatus(state: state, locked: locked, feedAt: feedAt))
+    }
+
     @MainActor func testAcceptedCommandDoesNotInventAChange() async throws {
         try vault.save(Connection(host: "cars.example.org", source: .history, token: "test", expires: .distantFuture))
         let store = DriveStore(vault: vault) { _, _ in
@@ -145,11 +149,11 @@ final class FleetStoreTests: XCTestCase {
         XCTAssertEqual(fleet.sentAt, sent)
         XCTAssertTrue(fleet.awaitingStatus)
         XCTAssertTrue(fleet.message?.contains("Waiting") == true)
-        fleet.observe(VehicleStatus(locked: false, feedAt: sent.addingTimeInterval(-1)))
+        fleet.observe(report(locked: false, feedAt: sent.addingTimeInterval(-1)))
         XCTAssertTrue(fleet.message?.contains("Waiting") == true)
-        fleet.observe(VehicleStatus(locked: true, feedAt: sent.addingTimeInterval(1)))
+        fleet.observe(report(locked: true, feedAt: sent.addingTimeInterval(1)))
         XCTAssertTrue(fleet.message?.contains("Waiting") == true)
-        fleet.observe(VehicleStatus(locked: false, feedAt: sent.addingTimeInterval(1)))
+        fleet.observe(report(locked: false, feedAt: sent.addingTimeInterval(1)))
         XCTAssertNil(fleet.message)
         XCTAssertFalse(fleet.awaitingStatus)
         XCTAssertEqual(server.operations, ["status", "challenge", "command", "status"])
@@ -438,6 +442,148 @@ final class FleetStoreTests: XCTestCase {
         XCTAssertFalse(server.operations.contains("finish"))
     }
 
+    @MainActor func testWakeIsOptInAndRequiresExplicitSeparateApproval() async throws {
+        try vault.save(Connection(host: "cars.example.org", source: .history, token: "test", expires: .distantFuture))
+        let store = DriveStore(vault: vault) { _, _ in
+            Snapshot(unit: "km", state: "asleep", controlsCarID: 7, status: VehicleStatus(state: "asleep"))
+        }
+        await store.refresh()
+        let server = Fixture()
+        let fleet = server.client(store)
+        server.edit = { _, reply in reply.wakeSupported = nil }
+        await fleet.loadStatus()
+        XCTAssertFalse(fleet.offersWake)
+        await fleet.send("wake")
+        XCTAssertEqual(server.operations, ["status"])
+
+        server.edit = { req, reply in
+            reply.wakeSupported = true
+            if req.action == "climateOn" && req.op == "command" { reply.error = "asleep" }
+        }
+        await fleet.loadStatus()
+        XCTAssertTrue(fleet.offersWake)
+        await fleet.send("climateOn")
+        XCTAssertTrue(fleet.sleepFailure)
+        XCTAssertEqual(server.operations, ["status", "status", "challenge", "command"])
+        XCTAssertEqual(server.calls.last?.action, "climateOn")
+
+        fleet.observe(report(state: "online", feedAt: .distantPast))
+        XCTAssertTrue(fleet.sleepFailure)
+        fleet.observe(report(state: "online", feedAt: .now))
+        XCTAssertFalse(fleet.sleepFailure)
+        XCTAssertNil(fleet.message)
+        await fleet.send("wake", value: 1)
+        XCTAssertEqual(server.calls.count, 4)
+        server.beforeSigning = { throw FleetFailure.cancelled }
+        await fleet.send("wake")
+        XCTAssertEqual(server.calls.last?.op, "challenge")
+        XCTAssertNil(fleet.wakeRetryAt)
+        server.beforeSigning = nil
+        await fleet.send("wake")
+        XCTAssertTrue(fleet.waitingForWake)
+        XCTAssertEqual(server.calls.last?.action, "wake")
+        XCTAssertEqual(server.calls.last?.value, 0)
+        XCTAssertTrue(server.reasons.last?.contains("Wake the vehicle") == true)
+        XCTAssertTrue(String(decoding: try XCTUnwrap(server.messages.last), as: UTF8.self).hasSuffix("\ncommand\nwake\n0\n-"))
+        XCTAssertNil(fleet.keyHint)
+        let sent = try XCTUnwrap(fleet.sentAt)
+        let until = try XCTUnwrap(fleet.wakeRetryAt)
+        XCTAssertGreaterThan(until.timeIntervalSince(sent), 59)
+        XCTAssertNil(fleet.retryAt)
+        await fleet.loadStatus()
+        await fleet.send("wake")
+        XCTAssertTrue(fleet.waitingForWake)
+        XCTAssertEqual(store.reading?.lastKnown.powerState, "Asleep")
+        XCTAssertEqual(server.calls.compactMap { $0.op == "command" ? $0.action : nil }, ["climateOn", "wake"])
+        fleet.observe(report(state: "online", feedAt: sent.addingTimeInterval(-1)))
+        fleet.observe(report(state: "asleep", feedAt: sent.addingTimeInterval(10)))
+        fleet.observe(report(state: "online"))
+        XCTAssertTrue(fleet.waitingForWake)
+        fleet.observe(report(state: "online", feedAt: sent.addingTimeInterval(15)))
+        XCTAssertFalse(fleet.awaitingStatus)
+        XCTAssertNil(fleet.message)
+        await fleet.send("wake")
+        XCTAssertEqual(server.calls.last?.op, "status")
+        server.edit = nil
+        await fleet.send("climateOn")
+        XCTAssertEqual(server.calls.compactMap { $0.op == "command" ? $0.action : nil }, ["climateOn", "wake", "climateOn"])
+    }
+
+    @MainActor func testRetainedAwakeAndANewHeartbeatCannotConfirmWake() async throws {
+        try vault.save(Connection(host: "cars.example.org", source: .history, token: "test", expires: .distantFuture))
+        let retained = Snapshot(unit: "km", state: "asleep", recordedAt: .distantPast, controlsCarID: 7,
+                                status: VehicleStatus(state: "online"))
+        let store = DriveStore(vault: vault) { _, _ in retained }
+        await store.refresh()
+        XCTAssertEqual(store.reading?.lastKnown.powerState, "Asleep")
+        let server = Fixture()
+        let fleet = server.client(store)
+        await fleet.loadStatus()
+        server.edit = { req, reply in
+            if req.action == "climateOn" && req.op == "command" { reply.error = "asleep" }
+        }
+        await fleet.send("climateOn")
+        var heartbeat = retained
+        heartbeat.status?.feedAt = .now
+        fleet.observe(heartbeat)
+        XCTAssertTrue(fleet.sleepFailure)
+
+        await fleet.send("wake")
+        let sent = try XCTUnwrap(fleet.sentAt)
+        let later = sent.addingTimeInterval(15)
+        heartbeat.status?.feedAt = later
+        fleet.observe(heartbeat)
+        XCTAssertTrue(fleet.waitingForWake)
+        fleet.observe(Snapshot(unit: "km", state: "online", recordedAt: later))
+        XCTAssertFalse(fleet.waitingForWake)
+        XCTAssertNil(fleet.message)
+        XCTAssertEqual(server.operations, ["status", "challenge", "command", "challenge", "command"])
+    }
+
+    @MainActor func testUnconfirmedWakeAndTimeoutNeverRetryOrChangeVehicleState() async throws {
+        let store = try await dashboard()
+        let server = Fixture()
+        let fleet = server.client(store)
+        await fleet.loadStatus()
+        await fleet.send("wake")
+        let end = try XCTUnwrap(fleet.wakeRetryAt)
+        fleet.finishWakeWait(at: end.addingTimeInterval(-1))
+        XCTAssertTrue(fleet.waitingForWake)
+        fleet.finishWakeWait(at: end)
+        XCTAssertFalse(fleet.awaitingStatus)
+        XCTAssertTrue(fleet.message?.contains("No new awake reading") == true)
+        XCTAssertNil(fleet.wakeRetryAt)
+        fleet.observe(report(state: "online", feedAt: end.addingTimeInterval(1)))
+        XCTAssertNotNil(fleet.message)
+        fleet.observe(report(state: "asleep", feedAt: end.addingTimeInterval(2)))
+        fleet.observe(report(state: "online", feedAt: end.addingTimeInterval(3)))
+        XCTAssertNil(fleet.message)
+        XCTAssertEqual(server.operations, ["status", "challenge", "command"])
+
+        for failure in ["unconfirmed", "billing", "rateLimited", "wakePending"] {
+            let other = Fixture()
+            let client = other.client(store)
+            other.edit = { request, reply in
+                if request.op == (failure == "wakePending" ? "challenge" : "command") {
+                    reply.error = failure
+                    reply.retryAfter = 36
+                }
+            }
+            await client.loadStatus()
+            await client.send("wake")
+            XCTAssertEqual(client.message, FleetStore.feedback(failure))
+            XCTAssertEqual(client.unconfirmed, failure == "unconfirmed")
+            XCTAssertEqual(client.retryAt != nil, failure == "rateLimited")
+            XCTAssertEqual(client.wakeRetryAt != nil, ["wakePending", "unconfirmed"].contains(failure))
+            client.finishWakeWait(at: .distantFuture)
+            XCTAssertNil(client.wakeRetryAt)
+            XCTAssertEqual(client.message, FleetStore.feedback(failure))
+            XCTAssertNil(client.sentAt)
+            XCTAssertNil(client.keyHint)
+            XCTAssertEqual(other.operations, failure == "wakePending" ? ["status", "challenge"] : ["status", "challenge", "command"])
+        }
+    }
+
     @MainActor func testEveryActionRequiresFreshApprovalOfTheSelectedValue() async throws {
         let store = try await dashboard()
         let server = Fixture()
@@ -450,15 +596,16 @@ final class FleetStoreTests: XCTestCase {
         await fleet.send("chargeLimit", value: 90)
         await fleet.send("temperature", value: 215)
         await fleet.send("wake")
+        await fleet.send("wake_up")
         await fleet.send("chargeLimit", value: 101)
         await fleet.send("temperature", value: 214)
         await fleet.send("unlock", value: 1)
-        XCTAssertEqual(server.messages.count, 14)
-        XCTAssertEqual(Set(server.reasons).count, 14)
+        XCTAssertEqual(server.messages.count, 15)
+        XCTAssertEqual(Set(server.reasons).count, 15)
         XCTAssertTrue(server.reasons[12].contains("90%"))
         XCTAssertTrue(server.reasons[13].contains(quantity(21.5, unit: "°C")))
         XCTAssertTrue(server.reasons[13].contains(quantity(70.7, unit: "°F")))
-        XCTAssertEqual(server.operations.filter { $0 == "command" }.count, 14)
+        XCTAssertEqual(server.operations.filter { $0 == "command" }.count, 15)
     }
 
     @MainActor func testBadChallengesCannotPromptOrSend() async throws {

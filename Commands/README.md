@@ -5,9 +5,13 @@ For one owner, one enabled TeslaMate car and Tesla’s North American Fleet API.
 - **`car.example.org`** stays behind Cloudflare Access. The app sends control requests here. The separate command container has no database connection or published port.
 - **`controls.example.org`** is a dedicated public HTTPS domain for the virtual key and sign-in callback. It has no route to the command container.
 - **One trusted iPhone** approves account changes and vehicle actions. Cloudflare Access identifies the owner at the edge. The server also requires a fresh signature from the enrolled phone. A dashboard session alone cannot enroll a key or authorize an action.
-- All readings come from TeslaMate. Opening Controls checks local authorization and refreshes the protected TeslaMate snapshot. The [optional status feed](../Server/README.md#optional-vehicle-status) is independent of the command service. There are no Fleet GETs, wake requests, background Fleet jobs or automatic command retries.
+- All readings come from TeslaMate. Opening Controls checks local authorization and refreshes the protected TeslaMate snapshot. The [optional status feed](../Server/README.md#optional-vehicle-status) is independent of the command service. There are no Fleet GETs, background Fleet jobs, automatic wakes or automatic command retries.
 
 Replace both example hosts throughout. Keep request bodies, callback queries, headers, secrets and state out of logs, shell history, source control and shared backups.
+
+## Enable manual Wake on builds 8–11
+
+Update the files in the existing private `Commands` project and run `docker compose -p atrium-drive-commands up -d --build --no-deps drive-commands` there while idle. Preserve the existing environment, secrets, state and network. Install build 12 or later on the enrolled iPhone. No new scopes, pairing, reader changes or tunnel routes are needed. The app hides Wake until the linked service advertises support.
 
 ## Upgrade from builds 1–7
 
@@ -229,6 +233,7 @@ Starting sign-in, completing it, sending any vehicle command and disconnecting e
 
 The server allows up to 25 seconds per request, including up to 10 seconds for vehicle communication. A timeout can leave the outcome unknown. Check the car before repeating any unconfirmed action, especially the rear trunk toggle.
 
+- **Wake vehicle** — Confirm and authenticate to send one [`wake_up` request](https://developer.tesla.com/docs/fleet-api/endpoints/vehicle-endpoints) for the configured car. This uses the existing `vehicle_cmds` permission. A cloud wake cannot verify a virtual key. The running service holds further wakes for 60 seconds after acceptance or an uncertain outcome. The app checks TeslaMate for updated readings. Climate and other commands need separate approval.
 - **Billing or throttling** — Set a [Tesla spending limit and alerts](https://developer.tesla.com/docs/fleet-api/billing-and-limits). For HTTP 402 check billing and payment status. For 429 wait for the displayed cooldown, which defaults to 60 seconds when Tesla supplies no usable reset time. Readings continue independently.
 - **Fast charging** — Tesla’s [Fleet commands](https://developer.tesla.com/docs/fleet-api/endpoints/vehicle-commands) do not expose immediate battery preconditioning for fast charging. On [supported vehicles](https://service.tesla.com/docs/Public/diy/modely/en_us/GUID-9C2F6258-81FB-484C-B16A-AF4238EDF028.html), use **Charging → Precondition for Fast Charging** in the Tesla app. Cabin climate serves a different purpose.
 

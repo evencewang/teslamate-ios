@@ -120,7 +120,7 @@ func actionFor(name string, value int) (protocol.Domain, vehicleAction) {
 
 func validCommand(action string, value int) bool {
 	_, apply := actionFor(action, value)
-	return apply != nil
+	return apply != nil || (action == "wake" && value == 0)
 }
 
 func newVehicleSender(vin, privateKeyPath string) (func(context.Context, string, string, int) error, error) {
@@ -134,7 +134,8 @@ func newVehicleSender(vin, privateKeyPath string) (func(context.Context, string,
 	var busy sync.Mutex
 	return func(ctx context.Context, token, action string, value int) error {
 		domain, apply := actionFor(action, value)
-		if apply == nil {
+		wake := action == "wake" && value == 0
+		if apply == nil && !wake {
 			return &commandError{code: "unsupported"}
 		}
 		if token == "" || strings.ContainsAny(token, " \r\n\t") {
@@ -144,9 +145,57 @@ func newVehicleSender(vin, privateKeyPath string) (func(context.Context, string,
 			return &commandError{code: "unavailable"}
 		}
 		defer busy.Unlock()
+		if wake {
+			return requestWake(ctx, http.DefaultTransport, vin, token)
+		}
 		c := &signedConnector{vin: vin, token: token, domain: domain, transport: http.DefaultTransport, replies: make(chan []byte, 1)}
 		return c.execute(ctx, key, apply)
 	}, nil
+}
+
+const vehicleAPI = "https://fleet-api.prd.na.vn.cloud.tesla.com/api/1/vehicles/"
+
+func postVehicle(ctx context.Context, transport http.RoundTripper, url, token string, payload []byte) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.GetBody = nil // A reconnect must never replay a user action.
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "AtriumDrive/1.0 tesla-sdk/0.4.1")
+	req.Header.Set("Authorization", "Bearer "+token)
+	return transport.RoundTrip(req) // No redirects, including to another Tesla region.
+}
+
+// Wake is one cloud request. The SDK's Wakeup loop can send multiple paid requests.
+func requestWake(ctx context.Context, transport http.RoundTripper, vin, token string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if ctx.Err() != nil {
+		return &commandError{code: "unavailable"}
+	}
+	res, err := postVehicle(ctx, transport, vehicleAPI+vin+"/wake_up", token, []byte("null"))
+	if err != nil {
+		return &commandError{code: "unconfirmed"}
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		if e := responseError(res.StatusCode, res.Header); e != nil && e.code != "unavailable" {
+			return e
+		}
+		return &commandError{code: "unconfirmed"}
+	}
+	// Check the acknowledgement only. All displayed state still comes from TeslaMate.
+	body, err := io.ReadAll(io.LimitReader(res.Body, connector.MaxResponseLength+1))
+	var reply struct {
+		Response *struct{ State string }
+		Error    string
+	}
+	if err != nil || len(body) > connector.MaxResponseLength || json.Unmarshal(body, &reply) != nil ||
+		reply.Error != "" || reply.Response == nil || reply.Response.State == "" {
+		return &commandError{code: "unconfirmed"}
+	}
+	return nil
 }
 
 // A fresh connector permits only one domain handshake and one signed action per user request.
@@ -221,17 +270,7 @@ func (c *signedConnector) Send(ctx context.Context, buffer []byte) error {
 	if err != nil {
 		return failure
 	}
-	url := "https://fleet-api.prd.na.vn.cloud.tesla.com/api/1/vehicles/" + c.vin + "/signed_command"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
-	if err != nil {
-		return failure
-	}
-	req.GetBody = nil // Do not allow transport replay of a command.
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "AtriumDrive/1.0 tesla-sdk/0.4.1")
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	// RoundTrip never follows redirects, including to another Tesla region.
-	res, err := c.transport.RoundTrip(req)
+	res, err := postVehicle(ctx, c.transport, vehicleAPI+c.vin+"/signed_command", c.token, payload)
 	if err != nil {
 		return failure
 	}

@@ -57,6 +57,55 @@ func TestFleetResponseCodes(t *testing.T) {
 	}
 }
 
+func TestWakeIsOneBoundedPostAndNeverReturnsVehicleData(t *testing.T) {
+	vin := strings.Repeat("A", 17)
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   string
+	}{
+		{200, `{"response":{"state":"asleep","display_name":"private","vin":"private"}}`, ""},
+		{200, `{"response":{"state":"online"},"error":null}`, ""},
+		{200, `{"response":null}`, "unconfirmed"},
+		{200, `{"response":{"state":"online"},"error":"private"}`, "unconfirmed"},
+		{200, `{"response":{"state":"asleep"}}` + strings.Repeat(" ", connector.MaxResponseLength), "unconfirmed"},
+		{200, "private", "unconfirmed"}, {200, "{}", "unconfirmed"},
+		{0, "", "unconfirmed"}, {204, "", "unconfirmed"}, {307, "", "unconfirmed"},
+		{401, "", "signIn"}, {402, "", "billing"}, {408, "Vehicle is offline", "unconfirmed"},
+		{429, "", "rateLimited"}, {503, "", "unconfirmed"},
+	} {
+		calls := 0
+		transport := vehicleTransport(func(req *http.Request) (*http.Response, error) {
+			calls++
+			body, err := io.ReadAll(req.Body)
+			until, bounded := req.Context().Deadline()
+			if err != nil || string(body) != "null" || req.Method != "POST" || req.GetBody != nil ||
+				req.URL.String() != "https://fleet-api.prd.na.vn.cloud.tesla.com/api/1/vehicles/"+vin+"/wake_up" ||
+				req.Header.Get("Authorization") != "Bearer synthetic" || req.Header.Get("Content-Type") != "application/json" ||
+				!bounded || time.Until(until) > 10*time.Second {
+				t.Fatal("unexpected wake request")
+			}
+			if tc.status == 0 {
+				return nil, errors.New("private")
+			}
+			return &http.Response{StatusCode: tc.status, Header: http.Header{"Retry-After": {"17"}, "Location": {"https://different.example.test"}},
+				Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		})
+		err := requestWake(context.Background(), transport, vin, "synthetic")
+		if calls != 1 || (err == nil) != (tc.want == "") || err != nil && err.Error() != tc.want {
+			t.Fatalf("wake status %d: unexpected result or retry", tc.status)
+		}
+		if tc.status == 429 && err.(*commandError).retryAfter != 17 {
+			t.Fatal("wake cooldown ignored")
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := requestWake(ctx, transport, vin, "synthetic"); err == nil || calls != 1 {
+			t.Fatal("sent after cancellation")
+		}
+	}
+}
+
 func TestVehicleCommandValidation(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -88,7 +137,7 @@ func TestVehicleCommandValidation(t *testing.T) {
 		value  int
 	}{
 		{"temperature", 149}, {"temperature", 281}, {"temperature", 211}, {"chargeLimit", 49}, {"chargeLimit", 101}, {"lock", 1}, {"honk", -1},
-		{"", 0}, {"wake_up", 0}, {"remote_start_drive", 0}, {"vehicle_data", 0}, {"climateOn/", 0}, {"batteryPreconditioning", 0},
+		{"", 0}, {"wake", 1}, {"wake", -1}, {"wake_up", 0}, {"remote_start_drive", 0}, {"vehicle_data", 0}, {"climateOn/", 0}, {"batteryPreconditioning", 0},
 	} {
 		if validCommand(tc.action, tc.value) {
 			t.Error(tc)
@@ -101,6 +150,9 @@ func TestVehicleCommandValidation(t *testing.T) {
 		if err := send(ctx, token, "lock", 0); err == nil || err.Error() != "signIn" {
 			t.Error("invalid token accepted")
 		}
+	}
+	if err := send(ctx, "synthetic", "wake", 0); !validCommand("wake", 0) || err == nil || err.Error() != "unavailable" {
+		t.Fatal("wake must accept only a zero value and enforce cancellation")
 	}
 	for _, n := range []int{150, 280} {
 		if !validCommand("temperature", n) {

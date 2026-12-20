@@ -44,6 +44,10 @@ final class DriveStore {
                 reading?.recordedAt = .now.addingTimeInterval(-7200)
                 checkedAt = .now.addingTimeInterval(-3600)
                 message = "Offline. Showing your last reading."
+            } else if example == "asleep" {
+                reading?.status = VehicleStatus(state: "asleep", locked: true, windowsOpen: false,
+                                                driverFront: false, driverRear: false, passengerFront: false, passengerRear: false,
+                                                climateOn: false, pluggedIn: false, feedAt: .now)
             } else if example == "open" {
                 reading?.status = VehicleStatus(state: "online", locked: false, windowsOpen: true,
                                                 driverFront: true, passengerRear: true, trunkOpen: true, feedAt: .now)
@@ -205,7 +209,7 @@ final class DriveStore {
             reading = snapshot
             if current.source == .history, current.validToken != nil, let car = snapshot.controlsCarID {
                 if fleet?.car != car { fleet = FleetStore(self) }
-                fleet?.observe(snapshot.status)
+                fleet?.observe(snapshot)
             } else {
                 fleet = nil
             }

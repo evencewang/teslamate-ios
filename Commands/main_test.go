@@ -63,6 +63,90 @@ func TestExpiryDuringRefreshStopsDispatch(t *testing.T) {
 	}
 }
 
+func TestWakeRequiresItsOwnApprovalAndDoesNotConfirmPairingOrStartClimate(t *testing.T) {
+	account := &fixtureAccount{active: true}
+	var calls []string
+	var sendErr error
+	s := &controls{account: account, send: func(_ context.Context, token, action string, value int) error {
+		if token != "temporary-test" || value != 0 {
+			t.Fatal("unexpected arguments")
+		}
+		calls = append(calls, action)
+		return sendErr
+	}}
+	key := testPhone(t, s)
+	ctx := context.Background()
+	status := request{Operation: "status", Car: 1}
+	challenge := request{Operation: "challenge", Purpose: "command", Car: 1, Action: "wake", Value: new(int)}
+	command := request{Operation: "command", Car: 1, Action: "wake", Value: new(int)}
+	approve := func(action string) request {
+		t.Helper()
+		q, r := challenge, command
+		q.Action, r.Action = action, action
+		if _, err := s.run(ctx, "owner", q); err != nil {
+			t.Fatal(err)
+		}
+		return signTest(t, s, key, r)
+	}
+	if r, err := s.run(ctx, "owner", status); err != nil || !r.WakeSupported || !r.RequiresPairing {
+		t.Fatal("wake availability or pairing state missing")
+	}
+	bad := approve("climateOn")
+	bad.Action = "wake"
+	other := testPhone(t, &controls{})
+	for _, r := range []request{command, bad} {
+		if _, err := s.run(ctx, "owner", r); err == nil {
+			t.Fatal("accepted an unapproved wake")
+		}
+	}
+	if _, err := s.run(ctx, "owner", challenge); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.run(ctx, "owner", signTest(t, s, other, command)); err == nil {
+		t.Fatal("accepted a different phone's signature")
+	}
+	approved := approve("wake")
+	if len(calls) != 0 || account.attempts != 0 {
+		t.Fatal("accessed Tesla before signed wake")
+	}
+	res, err := s.run(ctx, "owner", approved)
+	if err != nil || !res.Linked || !res.RequiresPairing || !res.WakeSupported || res.WakeRetryAfter < 59 ||
+		account.attempts != 1 || strings.Join(calls, ",") != "wake" {
+		t.Fatal("wake must neither confirm a key nor start climate")
+	}
+	for _, r := range []request{challenge, approved} {
+		if _, err := s.run(ctx, "owner", r); err == nil || err.Error() != "wakePending" {
+			t.Fatal("duplicate wake was not blocked")
+		}
+	}
+	if res, err := s.run(ctx, "owner", status); err != nil || res.WakeRetryAfter < 59 || len(calls) != 1 || account.attempts != 1 {
+		t.Fatal("local status lost the wake cooldown or contacted Tesla")
+	}
+	if res, err := s.run(ctx, "owner", approve("climateOn")); err != nil || res.RequiresPairing ||
+		strings.Join(calls, ",") != "wake,climateOn" || account.attempts != 2 {
+		t.Fatal("a separately approved climate command was blocked")
+	}
+	s.wakeAfter = time.Time{}
+	if _, err := s.run(ctx, "owner", approved); err == nil || len(calls) != 2 {
+		t.Fatal("replayed a consumed wake approval")
+	}
+	if res, err := s.run(ctx, "owner", approve("wake")); err != nil || res.RequiresPairing {
+		t.Fatal("wake lost existing pairing evidence")
+	}
+	s.wakeAfter = time.Time{}
+	sendErr = &commandError{code: "billing"}
+	if _, err := s.run(ctx, "owner", approve("wake")); err != sendErr || !s.wakeAfter.IsZero() {
+		t.Fatal("a payment refusal cannot be treated as an accepted wake")
+	}
+	sendErr = &commandError{code: "unconfirmed"}
+	if _, err := s.run(ctx, "owner", approve("wake")); err != sendErr {
+		t.Fatal("unknown wake outcome was lost")
+	}
+	if _, err := s.run(ctx, "owner", challenge); err == nil || err.Error() != "wakePending" || len(calls) != 5 {
+		t.Fatal("ambiguous wake was retried")
+	}
+}
+
 func TestCommandsRequireOwnerFreshIntentAndExactTarget(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

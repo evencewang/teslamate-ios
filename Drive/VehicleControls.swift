@@ -167,6 +167,14 @@ private struct ControlsPage: View {
     private var submitting: Bool { pending != nil }
     private var reading: Snapshot? { store.controlsReading(for: fleet) }
 
+    private var wakeNearStatus: Bool {
+        guard fleet.offersWake, !fleet.sleepFailure, let reading else { return false }
+        switch reading.lastKnown.state {
+        case "online", "driving", "charging", "updating": return false
+        default: return true
+        }
+    }
+
     private func begin(_ operation: @escaping @MainActor () async -> Void) {
         guard pending == nil, !fleet.busy, !fleet.unconfirmed, reading != nil else { return }
         pending = Task {
@@ -201,8 +209,9 @@ private struct ControlsPage: View {
     }
 
     var body: some View {
-        TimelineView(.explicit([Date.now, fleet.retryAt ?? .distantFuture].sorted())) { clock in
+        TimelineView(.explicit([Date.now, fleet.retryAt, fleet.wakeRetryAt].compactMap { $0 }.sorted())) { clock in
             let waiting = fleet.retryAt.map { $0 > clock.date } ?? false
+            let wakeOnHold = fleet.wakeRetryAt.map { $0 > clock.date } ?? false
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(spacing: 16) {
@@ -227,6 +236,9 @@ private struct ControlsPage: View {
                         } else if !fleet.isDemo && !fleet.deviceReady {
                             phoneSetup
                         } else if fleet.linked {
+                            if wakeNearStatus && !fleet.waitingForWake {
+                                wakeButton(onHold: wakeOnHold).disabled(waiting)
+                            }
                             controls.disabled(waiting)
                         } else {
                             car.frame(height: 290).padding(.vertical, 16)
@@ -249,7 +261,7 @@ private struct ControlsPage: View {
                 }
                 .background(Color(uiColor: .systemGroupedBackground))
                 .disabled(fleet.busy || submitting || fleet.unconfirmed)
-                feedback(waiting: waiting)
+                feedback(waiting: waiting, wakeOnHold: wakeOnHold)
             }
         }
         .navigationTitle("Controls").navigationBarTitleDisplayMode(.inline)
@@ -270,6 +282,11 @@ private struct ControlsPage: View {
             if fleet.linked, fleet.deviceReady, !fleet.isDemo {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        if fleet.offersWake && !wakeNearStatus && !fleet.sleepFailure {
+                            Button("Wake vehicle", systemImage: "sunrise.fill") { reviewWake() }
+                                .disabled(fleet.retryAt.map { $0 > .now } == true || fleet.wakeRetryAt.map { $0 > .now } == true)
+                                .accessibilityIdentifier("fleet-wake-menu")
+                        }
                         Button("Virtual key", systemImage: "key") { showKey = true }
                             .accessibilityIdentifier("fleet-key")
                         Divider()
@@ -307,10 +324,13 @@ private struct ControlsPage: View {
             }
         }
         .task(id: fleet.sentAt) {
-            guard let sent = fleet.sentAt, sent.timeIntervalSinceNow > -20 else { return }
-            for seconds in [3, 12] {
-                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
-                guard phase == .active else { return }
+            guard let sent = fleet.sentAt else { return }
+            let checks = fleet.waitingForWake ? [8, 20, 40, 58] : [3, 15]
+            for seconds in checks {
+                let delay = sent.addingTimeInterval(Double(seconds)).timeIntervalSinceNow
+                guard delay > 0 else { continue }
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard phase == .active, fleet.sentAt == sent else { return }
                 await store.refreshControls(for: fleet)
             }
         }
@@ -333,7 +353,8 @@ private struct ControlsPage: View {
             if item.action == "disconnect" {
                 Button("Disconnect", role: .destructive) { begin { await fleet.disconnect() } }
             } else {
-                Button(fleet.isDemo ? "Simulate" : "Send command", role: item.caution == nil ? nil : .destructive) {
+                Button(fleet.isDemo ? "Simulate" : item.action == "wake" ? "Wake" : "Send command",
+                       role: item.caution == nil ? nil : .destructive) {
                     guard fleet.linked, fleet.retryAt.map({ $0 <= .now }) ?? true else { return }
                     begin { await fleet.send(item.action, value: item.value) }
                 }
@@ -341,11 +362,33 @@ private struct ControlsPage: View {
         } message: { item in
             if item.action == "disconnect" {
                 Text("Remove this server’s Tesla grant. To revoke all access, also revoke the app in your Tesla account and remove the virtual key in the car’s Locks settings. TeslaMate stays connected.")
+            } else if item.action == "wake" {
+                Text(fleet.isDemo ? "This is a simulation. Climate won’t start."
+                     : "Tesla may charge for this wake. Allow up to a minute to reconnect. Start climate separately.")
             } else {
                 let note = fleet.isDemo ? "This is a simulation." : "Tesla may charge for this command."
                 Text([item.caution, note].compactMap { $0 }.joined(separator: " "))
             }
         }
+    }
+
+    private func reviewWake() {
+        guard fleet.offersWake, reading != nil, !submitting, !fleet.busy, !fleet.unconfirmed,
+              fleet.retryAt.map({ $0 > .now }) != true, fleet.wakeRetryAt.map({ $0 > .now }) != true else { return }
+        review = Review(action: "wake", title: "Wake vehicle", value: 0)
+    }
+
+    private func wakeButton(onHold: Bool) -> some View {
+        Button(action: reviewWake) {
+            Label(onHold ? "Wait to wake again" : "Wake vehicle", systemImage: onHold ? "clock" : "sunrise.fill")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 18).frame(minHeight: 46)
+                .background(Color.accentColor.opacity(0.11), in: .rect(cornerRadius: 14))
+                .contentShape(.rect)
+        }
+        .disabled(onHold || fleet.busy || submitting || fleet.unconfirmed || reading == nil)
+        .accessibilityHint(onHold ? "Wait before requesting another wake." : "Opens confirmation. Climate starts separately.")
+        .accessibilityIdentifier("fleet-wake")
     }
 
     private func statusNote(at now: Date) -> String {
@@ -433,6 +476,11 @@ private struct ControlsPage: View {
                 List {
                     Section("Vehicle status") {
                         Text("TeslaMate shows the last reported state. Refreshing won’t wake the car. Open windows may be vented or fully open.")
+                    }
+                    if fleet.offersWake {
+                        Section("Waking the car") {
+                            Text("Choose Wake vehicle, wait for TeslaMate to report Awake, then start climate separately. Nothing retries automatically.")
+                        }
                     }
                     Section("Approvals") {
                         Text(fleet.isDemo ? "Demo controls simulate actions on this iPhone." : "Review each action, then approve it on this iPhone. Tesla may charge for a command. Check the car before repeating an unconfirmed action.")
@@ -644,13 +692,16 @@ private struct ControlsPage: View {
         .presentationDragIndicator(.visible)
     }
 
-    @ViewBuilder private func feedback(waiting: Bool) -> some View {
+    @ViewBuilder private func feedback(waiting: Bool, wakeOnHold: Bool) -> some View {
         if !checkingConnection && (fleet.busy || submitting || fleet.message != nil || waiting) {
             VStack(spacing: 4) {
                 if fleet.busy || submitting {
                     ProgressView().accessibilityLabel("Checking approval")
                 } else {
                     if let message = fleet.message { Text(message) }
+                    if fleet.sleepFailure && fleet.offersWake && !waiting && reading != nil {
+                        wakeButton(onHold: wakeOnHold)
+                    }
                     if fleet.unconfirmed {
                         Button { fleet.acknowledge() } label: {
                             Text("Acknowledge").frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect)

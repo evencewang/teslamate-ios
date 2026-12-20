@@ -135,6 +135,7 @@ struct VehicleStatus: Codable, Equatable, Sendable {
 
     func matches(_ action: String) -> Bool? {
         switch action {
+        case "wake": state.map { ["online", "driving", "charging"].contains($0) }
         case "lock", "unlock": locked.map { $0 == (action == "lock") }
         case "ventWindows", "closeWindows": windowReading.map { $0 == (action == "ventWindows") }
         case "climateOn", "climateOff": climateOn.map { $0 == (action == "climateOn") }

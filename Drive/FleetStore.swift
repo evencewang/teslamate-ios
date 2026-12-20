@@ -48,6 +48,7 @@ struct FleetRequest: Encodable, Sendable {
         }
         guard value == 0 else { throw FleetFailure.unavailable }
         switch action {
+        case "wake": return "Wake the vehicle only. This won’t start climate."
         case "lock": return "Lock the doors."
         case "unlock": return "Unlock the doors."
         case "trunk": return "Open or close the rear trunk."
@@ -68,6 +69,8 @@ struct FleetRequest: Encodable, Sendable {
 struct FleetReply: Decodable, Sendable {
     let linked: Bool
     var requiresPairing: Bool?
+    var wakeSupported: Bool?
+    var wakeRetryAfter: Int?
     var domain: String?
     var url: String?
     var keyID: String?
@@ -181,10 +184,23 @@ final class FleetStore {
     private(set) var keyHint: KeyHint?
     private(set) var awaitingPhoneApproval = false
     private(set) var pairingURL: URL?
+    private(set) var wakeSupported = false
+    private(set) var wakeRetryAt: Date?
+    private var wakeNotice: (since: Date, timedOut: Bool)?
+    private var priorPowerState: String?
+    var sleepFailure: Bool { wakeNotice?.timedOut == false }
+    var offersWake: Bool { linked && (isDemo || (deviceReady && wakeSupported)) }
+    var waitingForWake: Bool { awaiting == "wake" }
     private(set) var busy = false
     private var notice: String?
     var message: String? {
-        notice ?? (awaiting == nil ? nil : "Command accepted. Waiting for TeslaMate.")
+        if let notice { return notice }
+        if let wakeNotice {
+            return wakeNotice.timedOut ? "No new awake reading from TeslaMate. Check the car before waking it again."
+                                       : Self.feedback("asleep")
+        }
+        if waitingForWake { return "Wake requested. Waiting for TeslaMate." }
+        return awaiting == nil ? nil : "Command accepted. Waiting for TeslaMate."
     }
 
     var awaitingStatus: Bool { awaiting != nil }
@@ -245,7 +261,8 @@ final class FleetStore {
         let reason = try request.approvalReason()
         let challenge = try await call(FleetRequest(op: "challenge", car: car, action: request.action,
                                                     value: request.value, purpose: request.op), token: token)
-        guard challenge.linked == linked, let expires = challenge.expires else { throw FleetFailure.unavailable }
+        guard challenge.linked == linked, let expires = challenge.expires,
+              request.action != "wake" || challenge.wakeSupported == true else { throw FleetFailure.unavailable }
         let deadline = Date(timeIntervalSince1970: TimeInterval(expires))
         guard (0...35).contains(deadline.timeIntervalSinceNow) else { throw FleetFailure.response("expired", 0) }
         let message = try request.approvalMessage(host: host, challenge: challenge)
@@ -274,12 +291,17 @@ final class FleetStore {
         keyHint = nil
         awaitingPhoneApproval = false
         pairingURL = nil
+        wakeSupported = false
     }
 
     private func update(_ reply: FleetReply) {
         guard let domain = reply.domain else { return }
         linked = reply.linked
-        if !linked { awaiting = nil; sentAt = nil }
+        wakeSupported = linked && reply.wakeSupported == true
+        if let seconds = reply.wakeRetryAfter, seconds > 0 {
+            wakeRetryAt = Date.now.addingTimeInterval(Double(min(seconds, 60)))
+        }
+        if !linked { awaiting = nil; sentAt = nil; wakeRetryAt = nil }
         // A server restart loses command history. A status reply cannot establish key pairing.
         keyHint = nil
         awaitingPhoneApproval = false
@@ -301,6 +323,7 @@ final class FleetStore {
                          _ operation: () async throws -> Void) async {
         guard !busy, !unconfirmed else { return }
         busy = true
+        wakeNotice = nil
         notice = nil
         defer { busy = false }
         do {
@@ -332,6 +355,12 @@ final class FleetStore {
             unconfirmed = true
             notice = Self.feedback("unconfirmed")
         } catch FleetFailure.response(let error, let delay) {
+            if error == "asleep" {
+                priorPowerState = store?.reading?.status?.state
+                wakeNotice = (.now, false)
+                return
+            }
+            if error == "wakePending" { wakeRetryAt = Date.now.addingTimeInterval(Double(min(max(1, delay), 60))) }
             if error == "unconfirmed" { unconfirmed = true }
             if error == "rateLimited" { setCooldown(delay > 0 ? delay : 60) }
             if error == "unpaired", linked, pairingURL != nil {
@@ -408,6 +437,9 @@ final class FleetStore {
 
     func send(_ action: String, value: Int = 0) async {
         guard linked, retryAt.map({ $0 <= .now }) ?? true else { return }
+        if action == "wake" {
+            guard offersWake, !busy, !unconfirmed, value == 0, wakeRetryAt.map({ $0 <= .now }) ?? true else { return }
+        }
         await perform {
             if self.isDemo {
                 self.notice = "Simulated. No command sent."
@@ -417,17 +449,44 @@ final class FleetStore {
             self.update(try await self.approve(command, token: self.session()))
             self.sentAt = .now
             self.awaiting = nil
-            if self.store?.reading?.status?.matches(action) == false {
+            if action == "wake" {
+                self.priorPowerState = self.store?.reading?.status?.state
+                self.wakeRetryAt = Date.now.addingTimeInterval(60)
+                self.awaiting = action
+            } else if self.store?.reading?.status?.matches(action) == false {
                 self.awaiting = action
             } else {
                 self.notice = "Command accepted. TeslaMate readings can lag."
             }
         }
+        if action == "wake", unconfirmed { wakeRetryAt = Date.now.addingTimeInterval(60) }
     }
 
-    func observe(_ status: VehicleStatus?) {
-        guard let awaiting, let sentAt, let status, let feedAt = status.feedAt, feedAt >= sentAt,
-              status.matches(awaiting) == true else { return }
+    func finishWakeWait(at date: Date) {
+        guard let wakeRetryAt, date >= wakeRetryAt else { return }
+        self.wakeRetryAt = nil
+        guard waitingForWake, let sentAt else { return }
+        if notice == nil { wakeNotice = (sentAt, true) }
+        awaiting = nil
+        self.sentAt = nil
+    }
+
+    func observe(_ snapshot: Snapshot) {
+        let status = snapshot.status
+        let feedAt = status?.feedAt ?? .distantPast
+        if let since = wakeNotice?.since ?? (waitingForWake ? sentAt : nil) {
+            // A fresh logger heartbeat can accompany an old, retained Awake state.
+            if feedAt >= since, status?.matches("wake") == false { priorPowerState = status?.state }
+            let changed = feedAt >= since && priorPowerState != nil && status?.state != priorPowerState
+                && status?.matches("wake") == true
+            let sampled = (snapshot.recordedAt ?? .distantPast) >= since && snapshot.lastKnown.matches("wake") == true
+            if changed || sampled {
+                wakeNotice = nil
+                if waitingForWake { awaiting = nil; sentAt = nil }
+            }
+        }
+        guard let awaiting, awaiting != "wake", let sentAt, feedAt >= sentAt,
+              status?.matches(awaiting) == true else { return }
         self.awaiting = nil
         self.sentAt = nil
     }
@@ -437,7 +496,8 @@ final class FleetStore {
         case "billing": "Tesla’s billing limit or payment status is blocking commands. Check Billing & Usage. TeslaMate readings still work."
         case "rateLimited": "Tesla has paused commands. Nothing will retry automatically."
         case "unconfirmed": "No confirmation received. Check the vehicle before trying again."
-        case "asleep": "The vehicle is asleep or unreachable. No wake request was sent."
+        case "asleep": "The car is asleep or unreachable."
+        case "wakePending": "A wake was already requested. Give the car a minute to connect."
         case "signIn": "Reconnect Tesla. If already linked, disconnect here first."
         case "unpaired": "Tesla didn’t recognize the virtual key."
         case "unsupported": "This vehicle doesn’t support that signed command."
