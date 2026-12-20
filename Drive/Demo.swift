@@ -73,6 +73,44 @@ extension Snapshot {
     }
 }
 
+extension Archive {
+    static func sample(_ recent: Snapshot, now: Date = .now) -> Archive {
+        let calendar = recent.historyCalendar
+        var trips = recent.trips ?? []
+        var charges = recent.charges ?? []
+        for i in trips.indices.dropFirst() {
+            let wh = Double(145 + (i * 21) % 95)
+            trips[i].energyKWh = trips[i].km.map { $0 * wh / 1000 }
+            trips[i].seconds = Double(trips[i].minutes * 60)
+        }
+        for index in 7...790 where index % 7 != 0 {
+            let day = calendar.startOfDay(for: now).addingTimeInterval(-Double(index) * 86400)
+            if index == 400 {
+                trips.append(Trip(start: day.addingTimeInterval(8 * 3600), minutes: 15, km: nil,
+                                  id: 1000 + index, seconds: 900, estimatedKm: 14.8))
+                continue
+            }
+            let month = calendar.component(.month, from: day)
+            let outside = 10 - 16 * cos(Double(month - 1) * .pi / 6) + Double(index % 5)
+            let km = Double((index * 17) % 107 + 3)
+            let wh = 157 + max(0, 12 - outside) * 2 + (km < 10 ? 34 : 0)
+            let minutes = Int(km) + 5
+            trips.append(Trip(start: day.addingTimeInterval(8 * 3600), minutes: minutes, km: km,
+                              id: 1000 + index, energyKWh: wh * km / 1000, maxSpeedKmH: min(110, km + 47),
+                              ascentM: Int(km * 2), descentM: Int(km * 3), outsideC: outside, seconds: Double(minutes * 60)))
+            if index.isMultiple(of: 3) {
+                let added = Double(22 + index % 12)
+                charges.append(Charge(start: day.addingTimeInterval(16 * 3600), minutes: 180, kWh: added,
+                                      from: 80 - Int(added), to: 80, usedKWh: added / 0.92,
+                                      cost: index.isMultiple(of: 12) ? nil : (added * 19).rounded() / 100,
+                                      outsideC: outside, id: 1000 + index, seconds: 10800,
+                                      endRangeKm: 347 + Double(index % 10)))
+            }
+        }
+        return Archive(zone: "UTC", scope: "demo", checked: now, cad: true, trips: trips, charges: charges)
+    }
+}
+
 #Preview("Demo data") {
     NavigationStack {
         ScrollView {

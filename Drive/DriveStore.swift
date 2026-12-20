@@ -14,14 +14,24 @@ final class DriveStore {
     private(set) var message: String?
     private(set) var needsSignIn = false
     private(set) var fleet: FleetStore?
+    private(set) var archive: Archive?
+    private(set) var history: Snapshot?
+    private(set) var historyMessage: String?
+    private(set) var loadingHistory = false
+    private let historyFile: HistoryFile
+    private let clearAlerts: () -> Void
+    private var historyGeneration = UUID()
+    private(set) var sessionID = UUID()
     private let vault: Vault
     private let fetch: (Reader, String?) async throws -> Snapshot
     private var lastAttempt: Date?
 
-    init(vault: Vault = Vault(),
+    init(clearAlerts: (() -> Void)? = nil, vault: Vault = Vault(), historyFile: HistoryFile = HistoryFile(),
          fetch: @escaping (Reader, String?) async throws -> Snapshot = { try await $0.fetch(token: $1) }) {
         self.vault = vault
+        self.historyFile = historyFile
         self.fetch = fetch
+        self.clearAlerts = clearAlerts ?? { if vault.account == "connection" { ReportAlerts.clear() } }
         let settings = Bundle.main.infoDictionary
         address = settings?["DriveHost"] as? String ?? ""
         source = Source(rawValue: settings?["DriveSource"] as? String ?? "") ?? .standard
@@ -40,6 +50,7 @@ final class DriveStore {
             demo()
             if example == "offline" {
                 source = .history
+                clearArchive()
                 reading = reading?.summary
                 reading?.recordedAt = .now.addingTimeInterval(-7200)
                 checkedAt = .now.addingTimeInterval(-3600)
@@ -56,6 +67,7 @@ final class DriveStore {
                 reading?.vehicle?.chargeLimit = nil
                 reading?.status = VehicleStatus(state: "offline", feedAt: .now)
             } else if example == "empty" {
+                clearArchive()
                 reading = Snapshot(unit: "km", state: "unknown", week: [], trips: [], charges: [])
             }
             return
@@ -68,6 +80,12 @@ final class DriveStore {
                 source = saved.source
                 reading = saved.summary
                 checkedAt = saved.checkedAt
+                if saved.source == .history, saved.validToken != nil, let key = saved.historyKey,
+                   let summary = saved.summary, let copy = try? historyFile.load(key: key),
+                   summary.zone == copy.zone {
+                    archive = copy
+                    history = copy.applying(to: summary)
+                }
             }
         } catch {
             message = "Couldn’t open the saved connection. Unlock your phone and try again."
@@ -81,6 +99,18 @@ final class DriveStore {
         checkedAt = .now
         reading = .demo()
         reading?.editCosts = true
+        if var sample = reading {
+            let copy = Archive.sample(sample)
+            let logged = Rollup(trips: copy.trips).measuredKm
+            if let odometer = sample.odometer, let first = copy.trips.last?.start {
+                let latest = odometer.firstKm + logged + 71
+                sample.odometer = Odometer(firstAt: first, firstKm: odometer.firstKm, latestAt: odometer.latestAt,
+                                          latestKm: latest, loggedKm: logged, missingTrips: 1, estimatedTrips: 1, estimatedKm: 14.8)
+                sample.vehicle?.odometerKm = latest
+            }
+            reading = sample
+            install(copy, on: sample)
+        }
         fleet = FleetStore(self)
     }
 
@@ -93,7 +123,9 @@ final class DriveStore {
             }
             address = ""
             source = .standard
+            clearAlerts()
         }
+        clearArchive()
         isDemo = false
         connection = nil
         fleet = nil
@@ -125,6 +157,8 @@ final class DriveStore {
         guard var current = connection else { return }
         current.token = nil
         current.expires = nil
+        current.historyKey = nil
+        clearArchive()
         connection = current
         needsSignIn = true
         message = "Sign in again to update your readings."
@@ -134,6 +168,96 @@ final class DriveStore {
             message = "Couldn’t clear the expired session. Disconnect and try again."
             throw error
         }
+    }
+
+    private func cancelHistoryLoad() {
+        historyGeneration = UUID()
+        loadingHistory = false
+    }
+
+    private func clearArchive() {
+        cancelHistoryLoad()
+        sessionID = UUID()
+        archive = nil
+        history = nil
+        historyMessage = nil
+        if connection?.historyKey != nil { historyFile.remove() }
+    }
+
+    func rejectedSession(_ token: String) {
+        if connection?.token == token { try? expireSession() }
+    }
+
+    func expireIfNeeded() {
+        if let expires = connection?.expires, expires <= .now {
+            try? expireSession()
+        }
+    }
+
+    func keepOffline(_ enabled: Bool) {
+        guard var current = connection, current.source == .history else { return }
+        do {
+            if enabled {
+                guard let archive, current.validToken != nil, current.expires != nil else { return }
+                let key = Archive.newKey()
+                try historyFile.save(archive, key: key)
+                current.historyKey = key
+            } else {
+                current.historyKey = nil
+                historyFile.remove()
+            }
+            try vault.save(current)
+            connection = current
+            historyMessage = nil
+        } catch {
+            historyFile.remove()
+            historyMessage = "Couldn’t change offline storage. Unlock your iPhone and try again."
+        }
+    }
+
+    private func install(_ copy: Archive, on snapshot: Snapshot) {
+        archive = copy
+        history = copy.applying(to: snapshot)
+        if let key = connection?.historyKey {
+            do { try historyFile.save(copy, key: key) }
+            catch {
+                historyFile.remove()
+                historyMessage = "Couldn’t save the offline copy. The current history is still available."
+            }
+        }
+    }
+
+    func loadHistory(force: Bool = false) async {
+        guard !isDemo, !needsSignIn, let current = connection, current.source == .history,
+              let snapshot = reading, let scope = snapshot.archiveScope, let zone = snapshot.zone, let checkedAt,
+              force || archive?.checked != checkedAt else { return }
+        guard let token = current.validToken else { try? expireSession(); return }
+        cancelHistoryLoad()
+        let generation = historyGeneration
+        loadingHistory = true
+        historyMessage = nil
+        defer { if historyGeneration == generation { loadingHistory = false } }
+        do {
+            let reader = try Reader(address: current.host, source: .history)
+            let copy = try await Archive.load(zone: zone, scope: scope, cad: snapshot.editCosts == true,
+                                              checked: checkedAt, previous: archive) { offset in
+                guard await self.isCurrent(generation, token, checkedAt) else { throw CancellationError() }
+                return try await reader.historyPage(offset: offset, token: token)
+            }
+            try Task.checkCancellation()
+            guard isCurrent(generation, token, checkedAt) else { return }
+            install(copy, on: snapshot)
+        } catch ReadFailure.signIn {
+            if historyGeneration == generation { try? expireSession() }
+        } catch {
+            guard historyGeneration == generation, !Task.isCancelled else { return }
+            historyMessage = archive == nil ? "Couldn’t load lifetime history. Only recent records are available."
+                                            : "Couldn’t update lifetime history. Showing the last complete copy."
+        }
+    }
+
+    private func isCurrent(_ generation: UUID, _ token: String, _ checked: Date) -> Bool {
+        historyGeneration == generation && connection?.validToken == token && checkedAt == checked
     }
 
     func signInFailed() {
@@ -149,11 +273,14 @@ final class DriveStore {
         defer { busy = false }
         if !isDemo {
             guard let connection, connection.source == .history else { throw CostFailure.signIn }
+            let session = sessionID
             do {
                 let reader = try Reader(address: connection.host, source: .history)
                 try await reader.saveCost(charge, cents: cents, token: connection.validToken)
+                expireIfNeeded()
+                guard sessionID == session, self.connection?.validToken != nil else { return }
             } catch CostFailure.signIn {
-                try? expireSession()
+                if sessionID == session { try? expireSession() }
                 throw CostFailure.signIn
             }
         }
@@ -176,6 +303,12 @@ final class DriveStore {
             current.months = months
         }
         reading = current
+        if var copy = archive, let i = copy.charges.firstIndex(where: { $0.key == charge.key }) {
+            copy.charges[i].cost = total
+            copy.version = nil
+            cancelHistoryLoad()
+            install(copy, on: current)
+        }
     }
 
     func refresh(interactive: Bool = false, cookie: HTTPCookie? = nil, switchingTo choice: Source? = nil) async {
@@ -184,6 +317,7 @@ final class DriveStore {
         defer { busy = false }
         message = nil
         lastAttempt = .now
+        let session = sessionID
         signInURL = nil
         do {
             let reader = try Reader(address: address.trimmingCharacters(in: .whitespacesAndNewlines), source: choice ?? source)
@@ -203,8 +337,21 @@ final class DriveStore {
             }
 
             let snapshot = try await fetch(reader, current.validToken)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, sessionID == session else { return }
+            if current.token != nil && current.validToken == nil { throw ReadFailure.signIn }
+            cancelHistoryLoad()
             let now = Date()
+            let changed = current.source != source ||
+                (current.reportScope != nil && current.reportScope != snapshot.archiveScope) ||
+                (reading?.zone != nil && reading?.zone != snapshot.zone) ||
+                (archive != nil && (archive?.zone != snapshot.zone || archive?.scope != snapshot.archiveScope))
+            let revoked = current.source == .history && snapshot.hasArchive != true
+            // Generic reminders survive session expiry. A new login still invalidates all private history.
+            if changed || revoked { clearAlerts() }
+            if changed || cookie != nil || (current.historyKey != nil && revoked) {
+                clearArchive()
+                current.historyKey = nil
+            }
             current.update(with: snapshot, at: now)
             connection = current
             source = current.source

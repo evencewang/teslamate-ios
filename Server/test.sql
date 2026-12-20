@@ -132,6 +132,7 @@ BEGIN
     ASSERT s->'odometer'->>'estimatedTrips' = '2' AND (s->'odometer'->>'estimatedKm')::numeric = 20;
     ASSERT s->'trips'->1->>'km' IS NULL AND (s->'trips'->1->>'estimatedKm')::numeric = 5;
     ASSERT (s->'trips'->2->>'estimatedKm')::numeric = 15 AND s->'trips'->3->>'estimatedKm' IS NULL;
+    ASSERT (SELECT estimated_km FROM atrium_mobile.archive WHERE kind = 'trip' AND id = 62) = 15;
     ASSERT s->'totals'->>'km' IS NULL;
     INSERT INTO positions (car_id, date, odometer) VALUES (1, at_utc - interval '90 min', 1001);
     ASSERT (SELECT payload->'trips'->2->>'estimatedKm' FROM atrium_mobile.snapshot) IS NULL;
@@ -170,5 +171,9 @@ BEGIN
     ASSERT (s->'totals'->>'since')::numeric = extract(epoch FROM (now() AT TIME ZONE 'UTC') - interval '60 days');
 END $$;
 UPDATE car_settings SET enabled = true;
-DO $$ BEGIN ASSERT NOT EXISTS(SELECT FROM atrium_mobile.snapshot); END $$;
+DO $$ BEGIN
+    ASSERT NOT EXISTS (SELECT FROM atrium_mobile.snapshot);
+    ASSERT NOT EXISTS (SELECT FROM atrium_mobile.archive);
+    ASSERT NOT EXISTS (SELECT FROM atrium_mobile.archive_pages);
+END $$;
 ROLLBACK;

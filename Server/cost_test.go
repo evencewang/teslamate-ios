@@ -64,7 +64,7 @@ func TestCostBoundary(t *testing.T) {
 		}
 		return true, nil
 	}}
-	h := endpoint(verifier, func(context.Context) ([]byte, error) { return []byte("{}"), nil }, editor, nil)
+	h := endpoint(verifier, func(context.Context) ([]byte, error) { return []byte("{}"), nil }, editor, nil, nil)
 	for _, tc := range []struct {
 		token, body, header string
 		code                int

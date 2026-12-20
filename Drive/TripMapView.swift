@@ -76,6 +76,7 @@ struct TripMapView: View {
 
     private func load() async {
         error = nil
+        let token = store.connection?.validToken
         do {
             let result: [TrackPoint]
             if store.isDemo {
@@ -93,13 +94,14 @@ struct TripMapView: View {
                     result = try await reader.lastPosition(token: session.validToken).map { [$0] } ?? []
                 }
             } else { throw ReadFailure.signIn }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, store.isDemo || (token != nil && store.connection?.validToken == token) else { return }
             if result.count < (trip == nil ? 1 : 2) {
                 error = "TeslaMate has no usable location data for this view."
             } else {
                 points = result
             }
         } catch ReadFailure.signIn {
+            if let token { store.rejectedSession(token) }
             error = "Refresh the dashboard to sign in again."
         } catch {
             if !Task.isCancelled {

@@ -1,8 +1,8 @@
 # Optional history add-on
 
-Atrium Drive’s Standard mode works without this service. The add-on supplies vehicle readings, seven daily and 12 monthly summaries, all-time totals and up to 40 completed trips and 40 charging sessions. Other clients can use the endpoint independently of the iPhone app.
+Atrium Drive’s Standard mode works without this service. The add-on supplies vehicle readings, seven daily and 12 monthly summaries, all-time totals and up to 40 recent trips and 40 recent charges. Owner-only lifetime history is optional. Other clients can use the endpoint independently of the iPhone app.
 
-**Read-only by default.** The service accepts `GET /mobile/v1/snapshot` with no query or body. It reads one PostgreSQL view and never contacts Tesla. The response excludes VINs, vehicle names, coordinates and addresses. Session IDs, times, costs and distances still reveal activity. Restrict access and keep request and response bodies out of logs.
+**Read-only by default.** The service accepts `GET /mobile/v1/snapshot` with no query or body. It reads limited PostgreSQL views and never contacts Tesla. The response excludes VINs, vehicle names, coordinates and addresses. Session IDs, times, costs and distances still reveal activity. Restrict access and keep request and response bodies out of logs.
 
 [Optional vehicle status](#optional-vehicle-status) adds owner-only lock, window and other last-known readings from TeslaMate’s private MQTT broker. It makes no Fleet requests.
 
@@ -90,9 +90,25 @@ tm_admin -qAt -c "
   COMMIT;" | grep -x t
 ```
 
-The upgrade checks ownership and inherited privileges, adds column-level `SELECT` grants only to the non-login `drive_view_owner` role and replaces the view in one transaction. The login role keeps its existing access to the view. If the check prints `t`, refresh **Trends** and look for **12 months**. Skip the new installation steps. If a check fails, inspect the role grants and car count before proceeding.
+The upgrade checks ownership and inherited privileges. The non-login view owner reads only specific columns. The reader gets SELECT on the snapshot, archive, archive_scope and archive_pages projections. Protect the database credential for the full history even when the HTTP feature is disabled. If the check prints `t`, refresh **Trends** and look for **12 months**. Skip the new installation steps. If a check fails, inspect the role grants and car count before proceeding.
 
 To add **Save**, follow [optional CAD cost editing](#optional-cad-cost-editing). It requires the new view and a rebuilt service. If the writer is already installed, keep its credentials and run only the two-file Compose rebuild below.
+
+## Lifetime history
+
+Use the current SQL and rebuild the service. Keep existing status, cost and networking overrides. The archive is off by default. Add `DRIVE_ARCHIVE=1` and `DRIVE_ARCHIVE_OWNER` in the server's private `.env`. Use the 64 lowercase hex characters from SHA-256 of the exact approved Access email lowercased without a newline. The same approved email digest used for optional cost editing or status works. Neither feature is required. A missing or malformed owner disables the archive.
+
+Rebuild only the reader with your existing Compose project and overrides. For example, when they are selected by `COMPOSE_FILE`, run `docker compose up -d --build --no-deps drive`. Keep the exact tunnel path unchanged. The dashboard GET still works for existing clients. The owner also receives `X-Drive-Archive: 1` and an opaque `X-Drive-Scope` indicating the sole enabled car. This marker is for matching responses and grants no access.
+
+Request the **same** path with an authenticated GET and `X-Drive-Archive: 0`, then send the returned integer `next` as that header until null. Each response is limited to 128 KiB, with up to 256 completed sessions ordered by start date descending across both lists. Check the offset, total, reporting zone, scope and revision on every page. Discard changed, duplicate, oversize or partial results. Pagination and aggregate calculations never substitute the 40 recent items. The format includes the existing trip and charge fields, exact elapsed seconds, and optional preferred end range in km. The version covers every projected session and is recomputed per page. Benchmark large histories against the reader timeout. The iPhone also rejects archives whose raw decoded rows alone would exceed a 128 MiB memory budget.
+
+Archive access does not expand write permissions. Use `DRIVE_ARCHIVE=0` and recreate the reader to disable access. Confirm the normal dashboard still works and that sending an archive header no longer yields a page.
+
+## Optional report prioritization
+
+Off by default. Skip this for local report suggestions. Requires a pinned archive owner, an administrator-chosen model supporting [structured output with Bedrock Converse](https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html), and a **dedicated** key limited to that model. Review [AWS key lifetime and handling](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html) and region policies. Cross-region profiles may process requests outside the source region. Keep the key out of shell history, build context, logs, iOS and source control. Provision a read-only `bedrock-key` file readable by UID 65532, select `BEDROCK_REGION` and `BEDROCK_MODEL` server-side, then include `compose.advice.yaml` alongside the existing overrides. Rotate the secret and restart the reader before expiration.
+
+The owner gets `X-Drive-Advice: 1` on ordinary GET only when configured. An explicit owner request sends an empty POST to the existing snapshot path with `X-Drive-Report` set to `week`, `month` or `year` and the current `X-Drive-Scope` from the owner snapshot. The server verifies the vehicle scope in the same query that counts the latest closed period. It sends seven numeric counts and eligible task identifiers to AWS. It accepts up to two distinct, eligible IDs. The model cannot supply URLs, instructions, SQL, prices, commands or free-form display text. Requests may incur inference charges. Identical results are reused in memory. Each process allows one attempt per category per hour. Use provider-side quotas and cost alerts as an additional limit. First-use schema compilation can exceed the interactive timeout. Errors, timeouts and quota limits leave the local report available.
 
 ## 1. Create the reader once
 
@@ -268,7 +284,7 @@ A 204 confirms the save. A 409 means the session or previous price no longer mat
 
 ## Local tests
 
-Run `go test ./...` for the HTTP, identity and status checks. Run `sh test-status.sh` for synthetic MQTT messages without a broker. With PostgreSQL server tools on your path, `sh test-postgres.sh` creates a temporary cluster using a private Unix socket, exercises the view, grants and cost updates on fictional records, and removes the cluster. Run it as a non-root user. Never run `test.sql` or `test-cost.sql` against TeslaMate.
+Run `go test ./...` for the HTTP, identity and status checks. Run `sh test-status.sh` for synthetic MQTT messages without a broker. With PostgreSQL server tools on your path, `sh test-postgres.sh` creates a temporary cluster using a private Unix socket, exercises the view, grants and cost updates on fictional records, and removes the cluster. Run it as a non-root user. Never run `test.sql`, `test-archive.sql` or `test-cost.sql` against TeslaMate.
 
 ## Upgrades and restores
 
@@ -331,6 +347,12 @@ tm_admin <<'SQL'
 BEGIN;
 SET LOCAL lock_timeout = '2s';
 DROP VIEW atrium_mobile.snapshot;
+DROP VIEW IF EXISTS atrium_mobile.archive_pages;
+DROP VIEW IF EXISTS atrium_mobile.archive_scope;
+DROP VIEW IF EXISTS atrium_mobile.archive;
+DROP VIEW IF EXISTS atrium_mobile.odometer_bounds;
+DROP VIEW IF EXISTS atrium_mobile.odometer_readings;
+DROP VIEW IF EXISTS atrium_mobile.vehicle;
 DROP SCHEMA atrium_mobile;
 DROP ROLE drive_reader;
 REVOKE SELECT ON public.cars, public.car_settings, public.settings, public.states,

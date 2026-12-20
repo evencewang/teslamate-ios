@@ -26,33 +26,44 @@ type readSnapshot func(context.Context) ([]byte, error)
 
 func appIdentity(token *oidc.IDToken) string {
 	var claims struct{ Type, Email string }
-	if token.Claims(&claims) != nil || claims.Type != "app" || claims.Email == "" {
+	if token.Claims(&claims) != nil || claims.Type != "app" || strings.TrimSpace(claims.Email) == "" {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(strings.ToLower(claims.Email)))
 	return hex.EncodeToString(sum[:])
 }
 
-func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEditor, status *statusReader) http.HandlerFunc {
+func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEditor, status *statusReader, archive *archiveReader) http.HandlerFunc {
+	adviceEnabled := archive != nil && archive.emailDigest != "" && archive.advice != nil
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Vary", "X-Drive-Archive")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 		if r.URL.RequestURI() != path {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		get := r.Method == http.MethodGet && r.ContentLength == 0
 		patch := r.Method == http.MethodPatch && editor != nil
-		if !patch && (r.Method != http.MethodGet || r.ContentLength != 0) {
+		report := r.Method == http.MethodPost && adviceEnabled && r.ContentLength == 0
+		if !get && !patch && !report {
 			allow := "GET"
 			if editor != nil {
 				allow += ", PATCH"
+			}
+			if adviceEnabled {
+				allow += ", POST"
 			}
 			w.Header().Set("Allow", allow)
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		timeout := 8 * time.Second
+		if report {
+			timeout = 20 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		assertion := r.Header.Get("Cf-Access-Jwt-Assertion")
 		token, err := verifier.Verify(ctx, assertion)
@@ -62,6 +73,32 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 		}
 		identity := appIdentity(token)
 		canEdit := editor != nil && identity != "" && identity == editor.emailDigest
+		canRead := archive != nil && identity != "" && archive.emailDigest == identity
+		offsets, periods := r.Header.Values("X-Drive-Archive"), r.Header.Values("X-Drive-Report")
+		if (len(offsets) > 0 && !get) || (len(periods) > 0 && !report) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if report {
+			if !canRead || len(r.Header.Values("Origin")) > 0 || len(r.Header.Values("Sec-Fetch-Site")) > 0 {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			if len(periods) != 1 || (periods[0] != "week" && periods[0] != "month" && periods[0] != "year") {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			archive.advice(w, r.WithContext(ctx))
+			return
+		}
+		if len(offsets) > 0 {
+			if !canRead {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			archive.page(ctx, w, offsets)
+			return
+		}
 		if patch {
 			if !canEdit {
 				w.WriteHeader(http.StatusForbidden)
@@ -70,8 +107,14 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 			editor.patch(ctx, w, r)
 			return
 		}
-		result, err := read(ctx)
-		if err != nil || len(result) > maxSnapshot || !json.Valid(result) {
+		var result []byte
+		var scope string
+		if canRead {
+			result, scope, err = archive.snapshot(ctx)
+		} else {
+			result, err = read(ctx)
+		}
+		if err != nil || (canRead && !hexSecret.MatchString(scope)) || len(result) > maxSnapshot || !json.Valid(result) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -80,6 +123,13 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 		}
 		if canEdit {
 			w.Header().Set("X-Drive-Cost", "CAD")
+		}
+		if canRead {
+			w.Header().Set("X-Drive-Archive", "1")
+			w.Header().Set("X-Drive-Scope", scope)
+			if adviceEnabled {
+				w.Header().Set("X-Drive-Advice", "1")
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(result)
@@ -119,8 +169,8 @@ func main() {
 		return payload, err
 	}
 	server := http.Server{
-		Addr: ":8080", Handler: endpoint(verifier, read, configuredEditor(), configuredStatus()), ErrorLog: log.New(io.Discard, "", 0),
-		ReadTimeout: 5 * time.Second, WriteTimeout: 12 * time.Second, IdleTimeout: 30 * time.Second,
+		Addr: ":8080", Handler: endpoint(verifier, read, configuredEditor(), configuredStatus(), configuredArchive(db)), ErrorLog: log.New(io.Discard, "", 0),
+		ReadTimeout: 5 * time.Second, WriteTimeout: 24 * time.Second, IdleTimeout: 30 * time.Second,
 		MaxHeaderBytes: 32768,
 	}
 	if server.ListenAndServe() != nil {

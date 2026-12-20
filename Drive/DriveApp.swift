@@ -3,11 +3,12 @@ import SwiftUI
 @main
 struct DriveApp: App {
     @State private var store = DriveStore()
+    @UIApplicationDelegateAdaptor(ReportAlerts.self) private var alerts
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
-            RootView(store: store)
+            RootView(store: store, alerts: alerts)
                 .privacySensitive()
                 .coveredWhenInactive()
                 .task { await store.resume() }
@@ -32,6 +33,13 @@ private struct PrivacyCover: ViewModifier {
 
 extension View {
     func coveredWhenInactive() -> some View { modifier(PrivacyCover()) }
+
+    @ViewBuilder fileprivate func historyEdges(_ active: Bool) -> some View {
+        if #available(iOS 26, *), active {
+            // Keep the scrolling rows from drawing through the system bars.
+            scrollEdgeEffectStyle(.hard, for: .vertical).padding(.vertical, 1).clipped()
+        } else { self }
+    }
 }
 
 struct VehicleRow: View {
@@ -65,6 +73,9 @@ struct VehicleRow: View {
 
 struct RootView: View {
     @Bindable var store: DriveStore
+    @ObservedObject var alerts: ReportAlerts
+    @State private var report: ReportLink?
+    @State private var initialFocus: HistoryFocus = .all
     @Environment(\.scenePhase) private var phase
     @Environment(\.verticalSizeClass) private var heightClass
     @State private var settings = false
@@ -93,7 +104,7 @@ struct RootView: View {
     var body: some View {
         Group {
             if let reading = store.reading, let time = store.checkedAt {
-                let snapshot = reading.displaying(distance: distanceUnit, temperature: temperatureUnit, pressure: pressureUnit)
+                let snapshot = display(reading)
                 TabView(selection: $section) {
                     ForEach(SectionID.allCases, id: \.self) { page in
                         NavigationStack {
@@ -105,6 +116,7 @@ struct RootView: View {
                                 .padding(.horizontal, 20)
                                 .padding(.bottom, 18)
                             }
+                            .historyEdges(page == .trips || page == .charging)
                             .safeAreaInset(edge: .top, spacing: 0) {
                                 if page == .overview {
                                     vehicleHeader
@@ -121,7 +133,7 @@ struct RootView: View {
                             .toolbar(page == .overview ? .hidden : .automatic, for: .navigationBar)
                             .toolbar { if page != .overview { toolbar } }
                         }
-                        .id("\(page.rawValue)-\(weekOpens[page, default: 0])")
+                        .id("\(store.sessionID)-\(page.rawValue)-\(weekOpens[page, default: 0])")
                         .tabItem { Label(page.rawValue, systemImage: page.icon) }
                         .tag(page)
                     }
@@ -131,6 +143,45 @@ struct RootView: View {
             }
         }
         .environment(store)
+        .task(id: section == .overview ? nil : store.checkedAt) {
+            if section != .overview { await store.loadHistory() }
+        }
+        .task(id: store.connection?.expires) {
+            guard let expires = store.connection?.expires else { return }
+            while expires > .now {
+                do { try await Task.sleep(for: .seconds(min(86_400, expires.timeIntervalSinceNow))) }
+                catch { return }
+            }
+            store.expireIfNeeded()
+        }
+        .onChange(of: alerts.pending, initial: true) { _, link in
+            guard link != nil else { return }
+            if store.connection?.source == .history { section = .trends }
+            openPendingReport()
+        }
+        .onChange(of: store.connection?.reportScope) { alerts.pending = nil }
+        .onChange(of: store.archive?.scope) { openPendingReport() }
+        .onChange(of: section) { _, next in
+            if next != .trends { alerts.pending = nil }
+        }
+        .onChange(of: store.sessionID) { report = nil; initialFocus = .all }
+        .onChange(of: store.needsSignIn) { _, needsSignIn in
+            if needsSignIn { report = nil; weekOpens = [:] }
+        }
+        .sheet(item: $report) { link in
+            Group {
+                if let history = store.history, let checked = store.archive?.checked {
+                    Reports(snapshot: display(history), checked: checked, link: link)
+                } else if store.loadingHistory || store.busy {
+                    ProgressView("Loading history…")
+                } else {
+                    ContentUnavailableView("Report unavailable", systemImage: "calendar",
+                        description: Text("Refresh lifetime history in Trends or sign in again."))
+                }
+            }
+            .environment(store)
+            .coveredWhenInactive()
+        }
         // A confirmed action can outlive its sheet. Only poll the same TeslaMate feed in the foreground.
         .task(id: phase == .active ? store.fleet?.sentAt : nil) {
             guard phase == .active, let fleet = store.fleet, !fleet.isDemo, let sent = fleet.sentAt else { return }
@@ -149,7 +200,12 @@ struct RootView: View {
             fleet.finishWakeWait(at: until)
         }
         .onChange(of: store.reading == nil) { _, disconnected in
-            if disconnected { section = .overview }
+            if disconnected {
+                section = .overview
+                report = nil
+                initialFocus = .all
+                weekOpens = [:]
+            }
         }
         .sheet(isPresented: $settings) {
             settingsView.coveredWhenInactive()
@@ -173,6 +229,16 @@ struct RootView: View {
                 .coveredWhenInactive()
             }
         }
+    }
+
+    private func openPendingReport() {
+        if let ready = alerts.takeReport(connection: store.connection, historyScope: store.archive?.scope) {
+            report = ready
+        }
+    }
+
+    private func display(_ snapshot: Snapshot) -> Snapshot {
+        snapshot.displaying(distance: distanceUnit, temperature: temperatureUnit, pressure: pressureUnit)
     }
 
     @ViewBuilder private func content(_ page: SectionID, _ snapshot: Snapshot, _ checked: Date) -> some View {
@@ -199,6 +265,17 @@ struct RootView: View {
             }
             if let odometer = snapshot.odometer {
                 OdometerDetails(snapshot: snapshot, reading: odometer).padding(.top, 18)
+                if odometer.missingTrips > 0, snapshot.hasArchive == true || store.isDemo {
+                    Button {
+                        initialFocus = .odometer
+                        weekOpens[.trips, default: 0] += 1
+                        section = .trips
+                    } label: {
+                        Label("Review missing trip distances", systemImage: "road.lanes")
+                            .frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("missing-distance")
+                }
             }
         } else if store.source == .standard && !store.isDemo {
             ContentUnavailableView {
@@ -209,18 +286,45 @@ struct RootView: View {
                 enableHistory
             }
             .padding(.top, 48)
-        } else if snapshot.week == nil {
+        } else if snapshot.week == nil && store.history == nil {
             ContentUnavailableView("History unavailable", systemImage: "wifi.slash",
-                                   description: Text("Only the last battery reading is stored offline."))
-        } else if page == .trends {
-            Trends(snapshot: snapshot)
+                                   description: Text("Connect to TeslaMate to load your history."))
+        } else if store.history == nil && snapshot.hasArchive == true && store.historyMessage == nil {
+            if store.loadingHistory { ProgressView("Loading lifetime history…").padding(.vertical, 32) }
+            else { Button("Load history") { Task { await store.loadHistory(force: true) } }.frame(minHeight: 44) }
         } else {
-            History(snapshot: snapshot, charging: page == .charging)
+            let detail = store.history.map(display) ?? snapshot
+            let complete = store.history != nil || store.isDemo
+            if let warning = store.historyMessage {
+                Text(warning).font(.subheadline).foregroundStyle(Color.detailText)
+                Button("Retry history") { Task { await store.loadHistory(force: true) } }
+                    .frame(minHeight: 44).disabled(store.loadingHistory)
+            }
+            if let copy = store.archive, !store.isDemo, store.message != nil || store.historyMessage != nil || copy.checked != store.checkedAt {
+                Text("History as of \(copy.checked.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.footnote).foregroundStyle(Color.detailText)
+            }
+            if page == .trends {
+                if complete, store.archive != nil {
+                    Button { report = ReportLink(period: .week, asOf: .now) } label: {
+                        VehicleRow(title: "Consumption reports", symbol: "calendar.badge.clock")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("consumption-reports")
+                }
+                Trends(snapshot: detail, complete: complete)
+            } else {
+                let focus: HistoryFocus = page == .trips && complete ? initialFocus : .all
+                History(snapshot: detail, charging: page == .charging, complete: complete,
+                        initialPeriod: focus == .all ? .week : .lifetime, focus: focus)
+                    .id(complete)
+            }
         }
     }
 
     private func openWeek(_ page: SectionID) {
         // An explicit weekly shortcut must not restore a previous trip map or selected day.
+        if page == .trips { initialFocus = .all }
         weekOpens[page, default: 0] += 1
         section = page
     }
@@ -309,8 +413,11 @@ struct RootView: View {
 
     @ViewBuilder private var refreshButton: some View {
         if store.isDemo {
-            Button("Done") { store.disconnect() }
-                .font(.body.weight(.medium)).frame(minWidth: 44, minHeight: 44)
+            Button { store.disconnect() } label: {
+                Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+            }
+            .accessibilityLabel("Done")
+            .accessibilityHint("Leave demo data.")
         } else if store.busy {
             ProgressView().accessibilityLabel("Refreshing").frame(width: 44, height: 44)
         } else {
@@ -437,6 +544,26 @@ private extension RootView {
                         Text("psi").tag("psi")
                     }
                 }
+                if let connection = store.connection, connection.source == .history,
+                   store.reading?.hasArchive == true || connection.historyKey != nil {
+                    Section {
+                        Toggle("Keep history on this iPhone", isOn: Binding(
+                            get: { store.connection?.historyKey != nil },
+                            set: { store.keepOffline($0) }
+                        ))
+                        .disabled(store.busy || store.loadingHistory ||
+                                  (connection.historyKey == nil && (store.archive == nil || connection.expires == nil)))
+                        if let warning = store.historyMessage { Text(warning).font(.footnote) }
+                    } header: {
+                        Text("Offline access")
+                    } footer: {
+                        Text(store.archive == nil ? "Open Trips, Charges or Trends first to load lifetime history."
+                             : "Encrypted on this iPhone until sign-in expires or you disconnect. Excludes locations, routes and backups.")
+                    }
+                }
+                if store.connection?.source == .history, store.reading?.hasArchive == true || store.needsSignIn {
+                    ReportPreferences(zone: store.reading?.timeZone ?? .current)
+                }
                 if let connection = store.connection {
                     let history = connection.source == .history
                     Section {
@@ -469,7 +596,7 @@ private extension RootView {
                                     settings = false
                                 }
                             } message: {
-                                Text("This clears the dashboard session and saved reading on this iPhone. Any Tesla connection on the server stays linked.")
+                                Text("This clears your sign-in, saved readings, report alerts and any offline history on this iPhone. Any Tesla connection on the server stays linked.")
                             }
                     } footer: {
                         if store.fleet != nil {

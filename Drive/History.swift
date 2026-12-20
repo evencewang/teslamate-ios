@@ -4,93 +4,240 @@ import SwiftUI
 struct History: View {
     let snapshot: Snapshot
     let charging: Bool
+    let complete: Bool
+    @State private var period: HistoryPeriod
+    @State private var query: HistoryQuery
+    @State private var original: HistoryPeriod?
+    @State private var dates = false
+    @State private var filtering = false
+
+    init(snapshot: Snapshot, charging: Bool, complete: Bool, initialPeriod: HistoryPeriod = .week,
+         focus: HistoryFocus = .all) {
+        self.snapshot = snapshot
+        self.charging = charging
+        self.complete = complete
+        _period = State(initialValue: initialPeriod)
+        _query = State(initialValue: HistoryQuery(filter: .focus(focus)))
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 26) {
-            if let days = snapshot.week, !days.isEmpty {
-                WeekChart(days: days, zone: snapshot.timeZone, unit: charging ? "kWh" : snapshot.unit) {
-                    charging ? $0.kWh : snapshot.distance($0.km)
+        let calendar = snapshot.historyCalendar
+        let entries = charging ? (snapshot.charges ?? []).map(HistoryEntry.charge) : (snapshot.trips ?? []).map(HistoryEntry.trip)
+        let span = period.bounds(in: calendar)
+        let rows = complete ? query.select(entries, in: span, odometer: snapshot.odometer) : entries
+        VStack(alignment: .leading, spacing: 14) {
+            if complete {
+                let totals = rows.reduce(into: Rollup()) { result, row in
+                    switch row {
+                    case .trip(let trip): result.add(trip)
+                    case .charge(let charge): result.add(charge)
+                    }
                 }
-                .id(charging)
+                summary(totals)
+                if let original {
+                    Button {
+                        period = original
+                        self.original = nil
+                    } label: {
+                        Label("Back to \(original.label(in: calendar))", systemImage: "arrow.uturn.backward")
+                            .frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("history-restore")
+                }
+                if query.filter != .focus(.all) {
+                    Button {
+                        query.filter = .focus(.all)
+                    } label: {
+                        HStack {
+                            Text(query.filter.label(in: snapshot)).multilineTextAlignment(.leading)
+                            Image(systemName: "xmark.circle.fill")
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .frame(minHeight: 44).contentShape(.rect)
+                    }
+                    .accessibilityLabel("Remove filter, \(query.filter.label(in: snapshot))")
+                    .accessibilityIdentifier("history-clear-filter")
+                }
+                if !rows.isEmpty {
+                    let interval = span ?? lifetime(entries)
+                    let bins = HistoryBin.chart(rows, in: interval, calendar: calendar)
+                    if bins.contains(where: { $0.sum > 0 }) {
+                        HistoryChart(bins: bins, snapshot: snapshot, charging: charging) { bin in
+                            if original == nil { original = period }
+                            period = .covering(bin.span, in: calendar)
+                        }
+                        .id(interval)
+                    }
+                }
+                controls(rows.count)
+            } else {
+                Text(charging ? "Recent charges" : "Recent trips")
+                    .font(.headline).accessibilityAddTraits(.isHeader)
+                Text("Only the most recent records are shown.")
+                    .font(.subheadline).foregroundStyle(Color.detailText)
             }
 
             LazyVStack(alignment: .leading, spacing: 0) {
-                Text(charging ? "Recent charges" : "Recent trips")
-                    .font(.headline).accessibilityAddTraits(.isHeader)
-                    .padding(.bottom, 6)
-                if charging {
-                    let charges = snapshot.charges ?? []
-                    if charges.isEmpty { empty }
-                    ForEach(charges, id: \.key) { charge in
-                        if charge.key != charges.first?.key { Divider().padding(.leading, 54) }
-                        NavigationLink {
-                            HistoryDetail(snapshot: snapshot, entry: .charge(charge))
-                        } label: {
-                            row(start: charge.start, minutes: charge.minutes,
-                                amount: charge.kWh.map { quantity($0, unit: "kWh") },
-                                from: charge.from, to: charge.to, cost: charge.cost)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("charge-row")
+                if rows.isEmpty {
+                    Text(complete ? "No matches. Try a different period or filter." : "No recent records available.")
+                        .foregroundStyle(Color.detailText).padding(.vertical, 12)
+                }
+                ForEach(rows, id: \.key) { entry in
+                    NavigationLink {
+                        HistoryDetail(snapshot: snapshot, entry: entry)
+                    } label: {
+                        row(entry)
                     }
-                } else {
-                    let trips = snapshot.trips ?? []
-                    if trips.isEmpty { empty }
-                    ForEach(trips, id: \.key) { trip in
-                        if trip.key != trips.first?.key { Divider().padding(.leading, 54) }
-                        NavigationLink {
-                            HistoryDetail(snapshot: snapshot, entry: .trip(trip))
-                        } label: {
-                            row(start: trip.start, minutes: trip.minutes,
-                                amount: snapshot.tripDistance(trip))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("trip-row")
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier(charging ? "charge-row" : "trip-row")
+                    .overlay(alignment: .top) {
+                        if entry.key != rows.first?.key { Divider().padding(.leading, 54) }
                     }
                 }
             }
         }
         .padding(.vertical, 12)
+        .sheet(isPresented: $dates) {
+            HistoryDates(period: Binding(get: { period }, set: { period = $0; original = nil }), calendar: calendar)
+        }
+        .sheet(isPresented: $filtering) {
+            HistoryFilters(snapshot: snapshot, charging: charging, sort: query.sort, filter: $query.filter)
+                .coveredWhenInactive()
+        }
     }
 
-    private var empty: some View {
-        Text(charging ? "No completed charges yet." : "No completed trips yet.")
-            .foregroundStyle(Color.detailText).padding(.vertical, 12)
+    private func lifetime(_ entries: [HistoryEntry]) -> Range<Date> {
+        let calendar = snapshot.historyCalendar
+        let first = entries.lazy.map(\.end).min() ?? .now
+        return calendar.startOfDay(for: first)..<calendar.span(.day, containing: max(first, .now)).upperBound
     }
 
-    private func row(start: Date, minutes: Int, amount: String?, from: Int? = nil, to: Int? = nil,
-                     cost: Double? = nil) -> some View {
+    private func summary(_ totals: Rollup) -> some View {
+        let measured = charging ? totals.addedCharges : totals.measuredTrips
+        let count = charging ? totals.charges : totals.trips
+        let amount = charging ? totals.added : snapshot.distance(totals.measuredKm)
+        let unit = charging ? "kWh" : snapshot.unit
+        let reading = Text(quantity(measured == 0 && count > 0 ? nil : amount, unit: unit))
+            .font(.largeTitle.weight(.semibold)).monospacedDigit().foregroundStyle(Color.primary)
+        let picker = Button {
+            dates = true
+        } label: {
+            Label(period.label(in: snapshot.historyCalendar), systemImage: "calendar")
+                .font(.subheadline.weight(.medium)).multilineTextAlignment(.leading)
+                .foregroundStyle(Color.accentColor)
+                .frame(minHeight: 44).contentShape(.rect)
+        }
+        .accessibilityIdentifier("history-period")
+        return VStack(alignment: .leading, spacing: 5) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) { reading.fixedSize(); Spacer(minLength: 8); picker.fixedSize() }
+                VStack(alignment: .leading, spacing: 0) { picker; reading }
+            }
+            if measured < count {
+                let coverage = charging ? "Energy recorded" : "Distance measured"
+                Text("\(coverage) for \(measured) of \(count)")
+            }
+            if charging, count > 0 {
+                if let cost = totals.cost {
+                    Text("\(snapshot.historyCost(cost)) · \(totals.priced) of \(count) priced")
+                } else {
+                    Text("No recorded costs")
+                }
+            } else if !charging {
+                if let estimated = snapshot.distance(totals.estimatedKm) {
+                    Text("Est. \(quantity(estimated, unit: unit)) excluded · \(totals.estimatedTrips) of \(count)")
+                }
+                if let energy = totals.energyKWh, let consumption = totals.consumptionWhKm {
+                    let value = HistoryMetric.consumption.display(consumption, in: snapshot)
+                    let rate = quantity(value, unit: "Wh/\(unit)", precision: 0)
+                    Text("Est. \(quantity(energy, unit: "kWh")) · \(rate) · \(totals.consumptionTrips) of \(count)")
+                }
+            }
+        }
+        .font(.footnote).foregroundStyle(Color.detailText)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func controls(_ count: Int) -> some View {
+        let noun = charging ? "charge" : "trip"
+        let heading = Text("\(count) \(noun)\(count == 1 ? "" : "s")")
+            .font(.headline).accessibilityAddTraits(.isHeader).accessibilityIdentifier("history-count")
+        let sort = Menu {
+            Picker("Order", selection: $query.ascending) {
+                Text("Ascending").tag(true)
+                Text("Descending").tag(false)
+            }
+            Picker("Sort by", selection: $query.sort) {
+                ForEach([HistoryMetric.date] + HistoryMetric.metrics(charging: charging), id: \.self) { metric in
+                    Text(metric.rawValue).tag(metric)
+                }
+            }
+        } label: {
+            Label(query.sort.rawValue, systemImage: query.ascending ? "arrow.up" : "arrow.down")
+                .frame(minHeight: 44).contentShape(.rect)
+        }
+        .accessibilityLabel("Sort by \(query.sort.rawValue), \(query.ascending ? "ascending" : "descending")")
+        .accessibilityIdentifier("history-sort")
+        let filter = Button {
+            filtering = true
+        } label: {
+            Label("Filter", systemImage: "line.3.horizontal.decrease.circle")
+                .padding(.horizontal, 4)
+                .frame(minHeight: 44).contentShape(.rect)
+        }
+        .accessibilityIdentifier("history-filter")
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) { heading.fixedSize(); Spacer(minLength: 0); sort.fixedSize(); filter.fixedSize() }
+            VStack(alignment: .leading, spacing: 0) { heading; sort; filter }
+        }
+        .font(.subheadline.weight(.medium))
+    }
+
+    private func row(_ entry: HistoryEntry) -> some View {
+        let charge = entry.charge
+        let from = charge?.from, to = charge?.to
+        let minutes = entry.minutes
+        let amount = entry.trip.flatMap(snapshot.tripDistance) ?? charge?.kWh.map { quantity($0, unit: "kWh") }
+        let end = entry.end
         let local = Date.FormatStyle(timeZone: snapshot.timeZone)
-        var calendar = Calendar.current
-        calendar.timeZone = snapshot.timeZone
-        let sameYear = calendar.isDate(start, equalTo: .now, toGranularity: .year)
+        let calendar = snapshot.historyCalendar
+        let sameYear = calendar.isDate(end, equalTo: .now, toGranularity: .year)
         let date = local.month(.abbreviated).day()
-        let day = start.formatted(sameYear ? date.weekday(.abbreviated) : date.year())
-        let dateTime = "\(day) · \(start.formatted(local.hour().minute()))"
-        let when = Text(dateTime)
-            .foregroundStyle(Color.detailText).font(.footnote)
+        let day = end.formatted(sameYear ? date.weekday(.abbreviated) : date.year())
+        let dateTime = "\(day) · \(end.formatted(local.hour().minute()))"
+        let start = entry.key.start
+        let overnight = !calendar.isDate(start, inSameDayAs: end)
+        let when = Text(overnight ? "\(start.formatted(date)) → \(dateTime)" : dateTime)
+            .foregroundStyle(Color.primary.opacity(0.80)).font(.footnote)
         let value = Text(amount ?? "Unavailable").font(.headline)
-        let priceText = cost.map { snapshot.editCosts == true ? cad($0) : $0.formatted(.number.precision(.fractionLength(2...4))) }
+        let priceText = charge?.cost.map(snapshot.historyCost)
         let price = Group {
             if let priceText {
                 Label(priceText, systemImage: "tag").font(.footnote.weight(.medium)).foregroundStyle(Color.detailText)
             }
         }
-        let time = Text(duration(minutes)).font(.subheadline.weight(.medium))
+        let showSeconds = complete && (query.sort == .duration || query.filter.metric == .duration)
+        let elapsed = showSeconds ? (entry.trip?.seconds ?? entry.charge?.seconds).map {
+            Duration.seconds($0.rounded()).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .narrow))
+        } : nil
+        let timeText = elapsed ?? duration(minutes)
+        let time = Text(timeText).font(.subheadline.weight(.medium))
         let levels = Group {
             if let from, let to {
-                Text("\(from)% → \(to)%").font(.footnote).foregroundStyle(Color.detailText)
+                Text("\(from)% → \(to)%").font(.footnote).foregroundStyle(Color.primary.opacity(0.80))
             }
         }
-        var details = [amount ?? "Unavailable", duration(minutes)]
+        var details = [amount ?? "Unavailable", timeText]
         if let from, let to { details.append("\(from) to \(to) percent") }
         if let priceText { details.append("Cost \(priceText)") }
+        let metrics = complete ? rowMetrics(entry) : []
+        details.append(contentsOf: metrics)
         return HStack(spacing: 12) {
             if charging {
                 ChargeRing(from: from, to: to).frame(width: 42, height: 42)
             } else {
-                let hour = calendar.component(.hour, from: start)
-                let minute = calendar.component(.minute, from: start)
+                let hour = calendar.component(.hour, from: end)
+                let minute = calendar.component(.minute, from: end)
                 ZStack {
                     Circle().fill(Color.accentColor.opacity(0.09))
                     Circle().strokeBorder(Color.accentColor.opacity(0.5), lineWidth: 1.5)
@@ -103,16 +250,19 @@ struct History: View {
                 .foregroundStyle(Color.accentColor)
                 .frame(width: 42, height: 42).accessibilityHidden(true)
             }
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) { value; price.fixedSize() }
-                        when
-                    }.fixedSize()
-                    Spacer(minLength: 0)
-                    VStack(alignment: .trailing, spacing: 4) { time; levels }.fixedSize()
+            VStack(alignment: .leading, spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) { value; price.fixedSize() }
+                            when
+                        }.fixedSize()
+                        Spacer(minLength: 0)
+                        VStack(alignment: .trailing, spacing: 4) { time; levels }.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 4) { value; when; time; levels; price }
                 }
-                VStack(alignment: .leading, spacing: 4) { value; when; time; levels; price }
+                ForEach(metrics, id: \.self) { Text($0).font(.footnote.weight(.medium)) }
             }
             .monospacedDigit()
             .fixedSize(horizontal: false, vertical: true)
@@ -120,11 +270,22 @@ struct History: View {
             Image(systemName: "chevron.forward")
                 .font(.footnote.weight(.semibold)).foregroundStyle(Color.detailText).accessibilityHidden(true)
         }
-        .padding(.vertical, 14)
+        .padding(.vertical, 12)
         .contentShape(.rect)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(dateTime)
+        .accessibilityLabel(overnight ? "Started \(start.formatted(date)), completed \(dateTime)" : "Completed \(dateTime)")
         .accessibilityValue(details.joined(separator: ", "))
+    }
+
+    private func rowMetrics(_ entry: HistoryEntry) -> [String] {
+        var metrics = [query.sort]
+        if let metric = query.filter.metric, metric != query.sort { metrics.append(metric) }
+        return metrics.compactMap { metric in
+            if metric == .cost, entry.charge?.cost == nil { return "Cost unavailable" }
+            guard ![.date, .distance, .estimatedDistance, .duration, .cost, .added].contains(metric) else { return nil }
+            let reading = metric.value(entry).map { metric.display($0, in: snapshot) }
+            return metric.rawValue + " " + quantity(reading, unit: metric.unit(snapshot), precision: metric == .rate ? 4 : 1)
+        }
     }
 }
 
@@ -154,6 +315,10 @@ private struct ChargeRing: View {
 }
 
 extension Snapshot {
+    fileprivate func historyCost(_ value: Double) -> String {
+        editCosts == true ? cad(value) : value.formatted(.number.precision(.fractionLength(2...4)))
+    }
+
     func tripDistance(_ trip: Trip) -> String? {
         if let measured = distance(trip.km) { return quantity(measured, unit: unit) }
         return distance(trip.estimatedKm).map { "Est. " + quantity($0, unit: unit) }
@@ -166,9 +331,8 @@ private func duration(_ minutes: Int) -> String {
 }
 
 struct HistoryDetail: View {
-    enum Entry { case trip(Trip), charge(Charge) }
     let snapshot: Snapshot
-    let entry: Entry
+    let entry: HistoryEntry
     @Environment(DriveStore.self) private var store
     @Environment(\.dynamicTypeSize) private var size
     private typealias Metric = (label: String, value: String, symbol: String)
@@ -178,9 +342,7 @@ struct HistoryDetail: View {
         case .trip(let trip):
             details(start: trip.start, minutes: trip.minutes, metrics: tripMetrics(trip), trip: trip)
         case .charge(let original):
-            let current = store.reading?.charges?.first { $0.key == original.key }
-            let charge = current ?? original
-            let editable = current?.id != nil && store.reading?.editCosts == true
+            let (charge, editable) = original.historyDetail(live: store.reading)
             details(start: charge.start, minutes: charge.minutes, metrics: chargeMetrics(charge, editable: editable),
                     charge: charge, editable: editable)
         }
@@ -190,9 +352,12 @@ struct HistoryDetail: View {
                          charge: Charge? = nil, editable: Bool = false) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text(start.formatted(Date.FormatStyle(timeZone: snapshot.timeZone)
-                    .month(.abbreviated).day().year().hour().minute()))
-                    .font(.subheadline.weight(.medium)).foregroundStyle(Color.detailText)
+                let format = Date.FormatStyle(timeZone: snapshot.timeZone).month(.abbreviated).day().year().hour().minute()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Started \(start.formatted(format))")
+                    Text("Completed \((charge?.end ?? entry.end).formatted(format))")
+                }
+                .font(.subheadline.weight(.medium)).foregroundStyle(Color.detailText)
                 if let trip {
                     TripMapView(trip: trip).id(trip.key)
                     highlights(snapshot.tripDistance(trip), label: trip.estimatedKm == nil ? "Distance" : "Est. distance",
@@ -202,6 +367,10 @@ struct HistoryDetail: View {
                     highlights(charge.kWh.map { quantity($0, unit: "kWh", precision: 2) }, label: "Energy added",
                                minutes: minutes)
                     if editable { ChargeCost(charge: charge) }
+                    else {
+                        Text(snapshot.editCosts == true ? "View only. Costs can be edited on recent charges." : "View only.")
+                            .font(.footnote).foregroundStyle(Color.detailText)
+                    }
                 }
                 if !metrics.isEmpty {
                     Divider()
@@ -292,7 +461,7 @@ struct HistoryDetail: View {
         }
         if let energy = trip.energyKWh {
             rows.append(("Est. energy used", quantity(energy, unit: "kWh", precision: 2), "bolt.fill"))
-            if let distance, distance > 0 {
+            if let distance, trip.hasConsumption {
                 rows.append(("Est. consumption", quantity(energy * 1000 / distance, unit: "Wh/\(snapshot.unit)", precision: 0), "leaf"))
             }
         }
@@ -313,7 +482,18 @@ struct HistoryDetail: View {
                 rows.append(("Est. efficiency", (added / used).formatted(.percent.precision(.fractionLength(0...1))), "leaf"))
             }
         }
-        if !editable, let cost = charge.cost { rows.append(("Cost", cost.formatted(.number.precision(.fractionLength(2...4))), "tag")) }
+        if !editable {
+            rows.append(("Cost", charge.cost.map(snapshot.historyCost) ?? "Not recorded", "tag"))
+        }
+        if let range = snapshot.distance(charge.endRangeKm) {
+            rows.append(("Ending range", quantity(range, unit: snapshot.unit), "gauge.with.dots.needle.100percent"))
+        }
+        if let projected = snapshot.distance(HistoryMetric.projected.value(.charge(charge))) {
+            rows.append(("Projected range at 100%", quantity(projected, unit: snapshot.unit), "battery.100percent"))
+        }
+        if !editable, let rate = HistoryMetric.rate.value(.charge(charge)) {
+            rows.append(("Grid cost per kWh", quantity(rate, unit: HistoryMetric.rate.unit(snapshot), precision: 4), "tag"))
+        }
         if let outside = charge.outsideC { rows.append(("Outside", snapshot.temperature(outside), "thermometer.medium")) }
         return rows
     }
@@ -357,89 +537,292 @@ extension View {
     }
 }
 
-private struct WeekChart: View {
-    let days: [Day]
-    let zone: TimeZone
-    let unit: String
-    let amount: (Day) -> Double?
-    @State private var selection: Date?
+private struct HistoryChart: View {
+    let bins: [HistoryBin]
+    let snapshot: Snapshot
+    let charging: Bool
+    let select: (HistoryBin) -> Void
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        let selected = days.first { $0.day == selection }
-        let values = days.compactMap(amount)
-        let total = values.count == days.count ? values.reduce(0, +) : nil
-        let reading = Text(quantity(selected.map(amount) ?? total, unit: unit))
-            .font(.largeTitle.weight(.semibold)).monospacedDigit()
-        let picker = Picker("Period", selection: Binding(
-            get: { selected?.day }, set: { selection = $0 }
-        )) {
-            Text("Last 7 days").tag(Date?.none)
-            ForEach(days.reversed(), id: \.day) { day in
-                Text(label(day)).tag(Optional(day.day))
+        let unit = charging ? "kWh" : snapshot.unit
+        let names = bins.map { HistoryPeriod.covering($0.span, in: snapshot.historyCalendar).label(in: snapshot.historyCalendar) }
+        let step = size.isAccessibilitySize ? 1 : (bins.count + 6) / 7
+        let axis = stride(from: 0, to: names.count, by: step).map { names[$0] }
+        Chart(bins.indices, id: \.self) { index in
+            let bin = bins[index]
+            let value = charging ? bin.value : snapshot.distance(bin.value)
+            let coverage = bin.missing == 0 ? "" : ", \(bin.missing) missing"
+            BarMark(x: .value("Period", names[index]), y: .value(unit, value ?? 0), width: .ratio(0.56))
+                .cornerRadius(6)
+                .foregroundStyle(Color.accentColor)
+                .annotation(position: .top) {
+                    if bin.missing > 0 { Text("—").font(.caption).accessibilityHidden(true) }
+                }
+                .accessibilityLabel(names[index])
+                .accessibilityIdentifier("daily-reading")
+                .accessibilityValue(quantity(value, unit: unit) + coverage)
+        }
+        .chartXAxis {
+            AxisMarks(values: axis) { mark in
+                if let name = mark.as(String.self), let index = names.firstIndex(of: name) {
+                    AxisValueLabel { Text(tick(bins[index])).foregroundStyle(Color.detailText) }
+                }
             }
         }
-        let period = picker.chartPicker(selected.map(label) ?? "Last 7 days", large: size.isAccessibilitySize)
-            .font(.subheadline.weight(.medium))
-            .accessibilityIdentifier("history-period")
-        VStack(alignment: .leading, spacing: 14) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline) {
-                    reading.fixedSize()
-                    Spacer(minLength: 8)
-                    period.fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 0) { reading; period }
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) {
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 4]))
+                AxisValueLabel().foregroundStyle(Color.detailText)
             }
+        }
+        .chartGesture { proxy in
+            SpatialTapGesture().onEnded { tap in
+                if let key = proxy.value(atX: tap.location.x, as: String.self), let index = names.firstIndex(of: key) {
+                    select(bins[index])
+                }
+            }
+        }
+        .roomForLabels(large: size.isAccessibilitySize, start: names[max(0, names.count - 4)])
+        .frame(height: size.isAccessibilitySize ? 268 : 152)
+    }
 
-            if values.contains(where: { $0 > 0 }) {
-                Chart(days, id: \.day) { day in
-                    let name = label(day)
-                    let value = amount(day)
-                    BarMark(x: .value("Day", name), y: .value(unit, value ?? 0), width: .ratio(0.56))
-                        .cornerRadius(6)
-                        .foregroundStyle(Color.accentColor.opacity(selected == nil || selection == day.day ? 1 : 0.35))
-                        .annotation(position: .top) {
-                            if value == nil { Text("—").font(.caption).accessibilityHidden(true) }
+    private func tick(_ bin: HistoryBin) -> String {
+        let style = Date.FormatStyle(timeZone: snapshot.timeZone)
+        let date = bin.span.lowerBound
+        switch bin.component {
+        case .day where bins.count <= 7: return date.formatted(style.weekday(size >= .xLarge ? .narrow : .abbreviated))
+        case .day, .weekOfYear: return date.formatted(style.month(.defaultDigits).day())
+        case .month: return date.formatted(bins.count <= 12 ? style.month(.abbreviated) : style.month(.defaultDigits).year(.twoDigits))
+        default: return date.formatted(style.year())
+        }
+    }
+}
+
+struct HistoryDates: View {
+    @Binding var period: HistoryPeriod
+    let calendar: Calendar
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var size
+    @State private var range: Bool
+    @State private var through = false
+    @State private var first: Date
+    @State private var last: Date
+
+    init(period: Binding<HistoryPeriod>, calendar: Calendar) {
+        _period = period
+        self.calendar = calendar
+        let today = calendar.startOfDay(for: .now)
+        let span = period.wrappedValue.bounds(in: calendar)
+        let start = min(span?.lowerBound ?? today, today)
+        let end = min(span.map { calendar.startOfDay(for: $0.upperBound.addingTimeInterval(-1)) } ?? today, today)
+        _first = State(initialValue: start)
+        _last = State(initialValue: end)
+        if case .dates = period.wrappedValue { _range = State(initialValue: start != end) }
+        else { _range = State(initialValue: false) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    let layout = size >= .xxLarge ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+                    VStack(spacing: 8) {
+                        layout { preset(.today, "today"); preset(.yesterday, "yesterday"); preset(.week, "week") }
+                        layout { preset(.month, "month"); preset(.lifetime, "lifetime") }
+                    }
+                    .buttonStyle(.bordered).font(.subheadline.weight(.medium))
+                    Divider()
+                    Picker("Selection", selection: $range) {
+                        Text("Day").tag(false)
+                        Text("Range").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: range) { through = false }
+                    if range {
+                        layout {
+                            endpoint("From", date: first, isEnd: false)
+                            endpoint("Through", date: last, isEnd: true)
                         }
-                        .accessibilityLabel(name)
-                        .accessibilityIdentifier("daily-reading")
-                        .accessibilityValue(quantity(value, unit: unit))
-                }
-                .chartXAxis {
-                    AxisMarks(values: days.map(label)) { mark in
-                        if let name = mark.as(String.self), let day = days.first(where: { label($0) == name }) {
-                            AxisValueLabel {
-                                Text(day.day.formatted(Date.FormatStyle(timeZone: zone)
-                                    .weekday(size >= .xLarge ? .narrow : .abbreviated))).foregroundStyle(Color.detailText)
-                            }
-                        }
                     }
+                    let earliest = calendar.startOfDay(for: Date(timeIntervalSince1970: 0))
+                    DatePicker("Completion date", selection: selection, in: earliest...Date.now, displayedComponents: .date)
+                        .datePickerStyle(.graphical).labelsHidden()
+                    Text("Dates use completion time in \(calendar.timeZone.identifier).")
+                        .font(.footnote).foregroundStyle(Color.detailText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .chartYAxis {
-                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) {
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 4]))
-                        AxisValueLabel().foregroundStyle(Color.detailText)
-                    }
-                }
-                .chartGesture { proxy in
-                    SpatialTapGesture().onEnded { tap in
-                        let key = proxy.value(atX: tap.location.x, as: String.self)
-                        let tapped = days.first { label($0) == key }?.day
-                        selection = selection == tapped ? nil : tapped
-                    }
-                }
-                .roomForLabels(large: size.isAccessibilitySize, start: label(days[max(0, days.count - 4)]))
-                .frame(height: size.isAccessibilitySize ? 268 : 152)
+                .padding(16)
             }
-            if values.count != days.count {
-                Text("Some days have missing readings.")
-                    .font(.footnote).foregroundStyle(Color.detailText)
+            .navigationTitle("Dates").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply") { apply(.dates(range ? first : last, last)) }
+                }
+            }
+        }
+        .environment(\.calendar, calendar)
+        .environment(\.timeZone, calendar.timeZone)
+        .coveredWhenInactive()
+    }
+
+    private func preset(_ value: HistoryPeriod, _ id: String) -> some View {
+        Button { apply(value) } label: {
+            Text(value.label(in: calendar)).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 34)
+        }
+        .accessibilityIdentifier("history-" + id)
+    }
+
+    private func endpoint(_ label: String, date: Date, isEnd: Bool) -> some View {
+        Button {
+            through = isEnd
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(label).font(.caption)
+                Text(date.formatted(Date.FormatStyle(timeZone: calendar.timeZone).month(.abbreviated).day().year()))
+                    .font(.subheadline.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(8)
+            .background((isEnd == through ? Color.accentColor : Color.secondary).opacity(0.12),
+                        in: .rect(cornerRadius: 10))
+        }
+        .foregroundStyle(isEnd == through ? Color.accentColor : Color.primary)
+        .accessibilityAddTraits(isEnd == through ? .isSelected : [])
+    }
+
+    private var selection: Binding<Date> {
+        Binding(get: { range && !through ? first : last }, set: { date in
+            let day = calendar.startOfDay(for: date)
+            if !range {
+                first = day
+                last = day
+            } else if through {
+                last = day
+                first = min(first, day)
+            } else {
+                first = day
+                // Keep the same calendar month in view when the second endpoint becomes active.
+                last = calendar.isDate(day, equalTo: last, toGranularity: .month) ? max(day, last) : day
+                through = true
+            }
+        })
+    }
+
+    private func apply(_ value: HistoryPeriod) {
+        period = value
+        dismiss()
+    }
+}
+
+private extension HistoryFilter {
+    func label(in snapshot: Snapshot) -> String {
+        switch self {
+        case .focus(.odometer) where snapshot.odometer == nil: return HistoryFocus.missingDistance.rawValue
+        case .focus(let focus): return focus.rawValue
+        case .limits(let metric, let lower, let upper):
+            let low = lower.map { "≥ " + metric.limitText($0, in: snapshot) }
+            let high = upper.map { "≤ " + metric.limitText($0, in: snapshot) }
+            return [metric.rawValue, low, high, metric.unit(snapshot)].compactMap { $0 }.joined(separator: " ")
+        }
+    }
+}
+
+private extension HistoryMetric {
+    func limitText(_ source: Double, in snapshot: Snapshot) -> String {
+        display(source, in: snapshot).formatted(.number.grouping(.never).precision(.fractionLength(0...6)))
+    }
+}
+
+private struct HistoryFilters: View {
+    let snapshot: Snapshot
+    let charging: Bool
+    @Binding var filter: HistoryFilter
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var size
+    @State private var metric: HistoryMetric
+    @State private var minimum = ""
+    @State private var maximum = ""
+
+    init(snapshot: Snapshot, charging: Bool, sort: HistoryMetric, filter: Binding<HistoryFilter>) {
+        self.snapshot = snapshot
+        self.charging = charging
+        _filter = filter
+        if case .limits(let value, let lower, let upper) = filter.wrappedValue {
+            _metric = State(initialValue: value)
+            _minimum = State(initialValue: lower.map { value.limitText($0, in: snapshot) } ?? "")
+            _maximum = State(initialValue: upper.map { value.limitText($0, in: snapshot) } ?? "")
+        } else {
+            _metric = State(initialValue: sort == .date ? (charging ? .added : .distance) : sort)
+        }
+    }
+
+    var body: some View {
+        let candidate = HistoryFilter.parse(metric, min: minimum, max: maximum, in: snapshot)
+        let choices: [HistoryFocus] = charging ? [.priced, .unpriced, .gridRate, .efficiency, .range]
+            : [.consumption, .missingDistance, .missingEnergy]
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Metric", selection: $metric) {
+                        ForEach(HistoryMetric.metrics(charging: charging), id: \.self) { value in
+                            Text(value.rawValue).tag(value)
+                        }
+                    }
+                    .chartPicker(metric.rawValue, large: size.isAccessibilitySize)
+                    .accessibilityIdentifier("filter-metric")
+                    .onChange(of: metric) {
+                        minimum = ""
+                        maximum = ""
+                    }
+                    input("Minimum", text: $minimum, id: "filter-min")
+                    input("Maximum", text: $maximum, id: "filter-max")
+                } footer: {
+                    if candidate == nil && (!minimum.isEmpty || !maximum.isEmpty) {
+                        Text("Use numbers and keep the minimum at or below the maximum.")
+                    } else {
+                        Text("Set either limit or both. Records without this measurement are excluded.")
+                    }
+                }
+                Section("Quick filters") {
+                    ForEach(choices, id: \.self) { focus in
+                        Button(focus.rawValue) { apply(.focus(focus)) }
+                    }
+                }
+                if filter != .focus(.all) {
+                    Button("Remove filter") { apply(.focus(.all)) }
+                }
+            }
+            .navigationTitle("Filter").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply") {
+                        if let candidate { apply(candidate) }
+                    }
+                    .disabled(candidate == nil)
+                }
             }
         }
     }
 
-    private func label(_ day: Day) -> String {
-        day.day.formatted(Date.FormatStyle(timeZone: zone).weekday(.wide).month(.abbreviated).day())
+    private func input(_ title: String, text: Binding<String>, id: String) -> some View {
+        let layout = size >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        return layout {
+            Text(title)
+            HStack {
+                TextField("Any", text: text).keyboardType(.numbersAndPunctuation)
+                    .multilineTextAlignment(size >= .xxLarge ? .leading : .trailing)
+                    .accessibilityLabel(title).accessibilityIdentifier(id)
+                Text(metric.unit(snapshot)).foregroundStyle(Color.detailText)
+            }
+        }
+    }
+
+    private func apply(_ value: HistoryFilter) {
+        filter = value
+        dismiss()
     }
 }

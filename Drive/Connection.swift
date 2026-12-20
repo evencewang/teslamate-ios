@@ -8,6 +8,9 @@ struct Connection: Codable, Equatable {
     var expires: Date?
     var summary: Snapshot?
     var checkedAt: Date?
+    var historyKey: Data?
+    // A non-authorizing marker for scheduled reminders, retained across sign-in expiry.
+    var reportScope: String?
 
     var validToken: String? {
         if let expires, expires <= .now { return nil }
@@ -17,6 +20,7 @@ struct Connection: Codable, Equatable {
     mutating func update(with snapshot: Snapshot, at date: Date) {
         checkedAt = date
         summary = snapshot.summary
+        reportScope = source == .history && snapshot.hasArchive == true ? snapshot.archiveScope : nil
     }
 }
 
@@ -44,6 +48,7 @@ struct Vault {
         var safe = connection
         safe.summary = connection.summary?.summary
         safe.token = connection.expires == nil ? nil : connection.validToken
+        if safe.token == nil || safe.source != .history { safe.historyKey = nil }
         let attributes: [String: Any] = [
             kSecValueData as String: try JSONEncoder().encode(safe),
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly

@@ -30,4 +30,5 @@ GRANT SELECT (charge_energy_used, cost, outside_temp_avg, end_ideal_range_km, en
     ON public.charging_processes TO drive_view_owner;
 SET LOCAL ROLE drive_view_owner;
 \ir snapshot.sql
+GRANT SELECT ON atrium_mobile.archive_scope, atrium_mobile.archive, atrium_mobile.archive_pages TO drive_reader;
 COMMIT;

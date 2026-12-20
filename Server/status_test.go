@@ -60,7 +60,7 @@ func TestStatusAccess(t *testing.T) {
 		req := httptest.NewRequest("GET", path, nil)
 		req.Header.Set("Cf-Access-Jwt-Assertion", tc.token)
 		res := httptest.NewRecorder()
-		endpoint(verifier, read, tc.editor, tc.reader)(res, req)
+		endpoint(verifier, read, tc.editor, tc.reader, nil)(res, req)
 		hasStatus := strings.Contains(res.Body.String(), `"status":{"locked":false}`)
 		if res.Code != 200 || hasStatus != tc.status || (res.Header().Get("X-Drive-Cost") == "CAD") != tc.cost ||
 			res.Header().Get("Cache-Control") != "private, no-store" || (!tc.status && res.Body.String() != statusBase) {

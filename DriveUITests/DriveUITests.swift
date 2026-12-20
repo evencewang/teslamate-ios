@@ -26,9 +26,9 @@ import XCTest
         XCTAssertTrue(app.staticTexts["Rated range"].exists)
         XCTAssertTrue(app.staticTexts["Vehicle"].exists)
         app.tabBars.buttons["Trips"].tap()
-        XCTAssertTrue(app.staticTexts["Recent trips"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["history-count"].waitForExistence(timeout: 3))
         app.tabBars.buttons["Charges"].tap()
-        XCTAssertTrue(app.staticTexts["Recent charges"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["history-count"].waitForExistence(timeout: 3))
         app.buttons["Done"].tap()
         XCTAssertTrue(app.buttons["Try demo"].waitForExistence(timeout: 3))
     }
@@ -45,17 +45,16 @@ import XCTest
         XCTAssertTrue(app.tabBars.buttons["Charges"].waitForExistence(timeout: 8))
         app.tabBars.buttons["Charges"].tap()
         let period = app.buttons["history-period"]
-        let day = try XCTUnwrap(app.otherElements.matching(identifier: "daily-reading").allElementsBoundByIndex.last)
-        let label = day.label
         period.tap()
-        app.buttons[label].tap()
+        app.buttons["history-yesterday"].tap()
+        XCTAssertEqual(app.buttons.matching(identifier: "charge-row").count, 1)
         app.buttons.matching(identifier: "charge-row").firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Charge details"].waitForExistence(timeout: 5))
         app.tabBars.buttons["Overview"].tap()
         let shortcut = app.buttons["week-charges"]
         if !shortcut.isHittable { app.swipeUp() }
         shortcut.tap()
-        XCTAssertTrue(app.staticTexts["Recent charges"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["history-count"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.staticTexts["67.4 kWh"].exists)
     }
 
@@ -66,20 +65,111 @@ import XCTest
             XCTAssertTrue(summary.waitForExistence(timeout: 6))
             if !summary.isHittable { app.swipeUp() }
             summary.tap()
-            XCTAssertTrue(app.staticTexts["Recent " + kind].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["history-count"].waitForExistence(timeout: 5))
             let period = app.buttons["history-period"]
             let bars = app.otherElements.matching(identifier: "daily-reading")
-            let day = try XCTUnwrap(bars.allElementsBoundByIndex.last)
-            let title = day.label
+            let rows = app.buttons.matching(identifier: kind == "trips" ? "trip-row" : "charge-row")
+            let day = try XCTUnwrap(bars.allElementsBoundByIndex.last(where: { ($0.value as? String)?.hasPrefix("0 ") == false }))
             let reading = try XCTUnwrap(day.value as? String)
-            period.tap()
-            app.buttons[title].tap()
+            day.tap()
+            XCTAssertTrue(app.buttons["history-restore"].waitForExistence(timeout: 4))
             XCTAssertTrue(app.staticTexts[reading].waitForExistence(timeout: 3))
+            XCTAssertGreaterThan(rows.count, 0)
+            XCTAssertEqual(bars.count, 0)
+            app.buttons["history-restore"].tap()
+            XCTAssertEqual(bars.count, 7)
             period.tap()
-            app.buttons["Last 7 days"].tap()
+            app.buttons["history-week"].tap()
             XCTAssertTrue(app.staticTexts[kind == "trips" ? "447.3 km" : "67.4 kWh"].waitForExistence(timeout: 3))
             app.tabBars.buttons["Overview"].tap()
         }
+    }
+
+    func testCalendarFilterAndLifetime() throws {
+        launch("trips")
+        XCTAssertTrue(app.tabBars.buttons["Trips"].waitForExistence(timeout: 9))
+        app.tabBars.buttons["Trips"].tap()
+        let period = app.buttons["history-period"]
+        let count = app.staticTexts["history-count"]
+        let rows = app.buttons.matching(identifier: "trip-row")
+        XCTAssertEqual(count.label, "10 trips")
+        period.tap()
+        app.buttons["Range"].tap()
+        XCTAssertTrue(app.datePickers.firstMatch.exists)
+        app.navigationBars["Dates"].buttons["Apply"].tap()
+        XCTAssertEqual(count.label, "10 trips")
+        let filter = app.buttons["history-filter"]
+        filter.tap()
+        let min = app.textFields["filter-min"]
+        min.tap()
+        min.typeText("50")
+        app.navigationBars["Filter"].buttons["Apply"].tap()
+        XCTAssertEqual(count.label, "3 trips")
+        XCTAssertEqual(rows.count, 3)
+        app.buttons["history-sort"].tap()
+        app.buttons["Distance"].tap()
+        XCTAssertTrue((rows.firstMatch.value as? String)?.contains("122.8 km") == true)
+        app.buttons["history-clear-filter"].tap()
+        XCTAssertEqual(count.label, "10 trips")
+        period.tap()
+        app.buttons["history-lifetime"].tap()
+        let trips = Int(count.label.split(separator: " ").first.map(String.init) ?? "0") ?? 0
+        XCTAssertGreaterThan(trips, 40)
+        app.tabBars.buttons["Charges"].tap()
+        filter.tap()
+        app.buttons["Missing cost"].tap()
+        XCTAssertEqual(count.label, "4 charges")
+        XCTAssertEqual(app.buttons.matching(identifier: "charge-row").count, 4)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
+    func testExploreTrendsAndRecords() throws {
+        launch("trips")
+        XCTAssertTrue(app.tabBars.buttons["Trends"].waitForExistence(timeout: 9))
+        app.tabBars.buttons["Trends"].tap()
+        let trend = app.buttons["trend-reading"]
+        XCTAssertTrue(trend.waitForExistence(timeout: 6))
+        trend.tap()
+        XCTAssertTrue(app.staticTexts["history-count"].waitForExistence(timeout: 5))
+        app.navigationBars["Trips"].buttons.firstMatch.tap()
+        for (key, name) in [("compare", "Compare dates"), ("patterns", "Driving patterns"), ("records", "Personal records")] {
+            let link = app.buttons["trend-" + key]
+            for _ in 0..<3 where !link.isHittable { app.swipeUp() }
+            link.tap()
+            let bar = app.navigationBars[name]
+            XCTAssertTrue(bar.waitForExistence(timeout: 5))
+            if key == "compare" {
+                app.buttons["trend-selected"].tap()
+                app.buttons["history-today"].tap()
+                XCTAssertTrue(app.staticTexts["trend-coverage-notice"].waitForExistence(timeout: 4))
+            }
+            if key == "records" {
+                XCTAssertTrue(app.buttons.matching(identifier: "trend-record-trip").firstMatch.exists)
+            }
+            bar.buttons.firstMatch.tap()
+        }
+    }
+
+    func testReportNavigationAndPeriods() throws {
+        launch("trips")
+        XCTAssertTrue(app.tabBars.buttons["Trends"].waitForExistence(timeout: 9))
+        app.tabBars.buttons["Trends"].tap()
+        app.buttons["consumption-reports"].tap()
+        let dates = app.staticTexts["report-dates"]
+        XCTAssertTrue(dates.waitForExistence(timeout: 5))
+        let weekly = dates.label
+        app.buttons["Previous report"].tap()
+        XCTAssertNotEqual(dates.label, weekly)
+        app.buttons["Next report"].tap()
+        XCTAssertEqual(dates.label, weekly)
+        app.buttons["Monthly"].tap()
+        XCTAssertNotEqual(dates.label, weekly)
+        XCTAssertTrue(app.staticTexts["report-usage"].exists)
+        app.buttons["Annual"].tap()
+        XCTAssertTrue(app.staticTexts["report-usage"].exists)
+        app.buttons["View trips"].tap()
+        XCTAssertTrue(app.staticTexts["history-count"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.alerts.firstMatch.exists)
     }
 
     func testVehicleProportionsOnOverviewAndCharging() throws {
@@ -151,46 +241,45 @@ import XCTest
             for bar in bars {
                 XCTAssertTrue((bar.value as? String)?.hasSuffix(" " + unit) == true)
             }
-            // Audit an entire split row together, out of the system tab bar's fade.
-            var covered: Set<String> = []
-            let tabFrame = app.tabBars.firstMatch.frame
             let rows = app.buttons.matching(identifier: unit == "km" ? "trip-row" : "charge-row")
             if unit == "kWh" {
                 let firstCharge = try XCTUnwrap(rows.firstMatch.value as? String)
                 XCTAssertTrue(firstCharge.contains("69 to 82 percent"))
                 XCTAssertTrue(firstCharge.split(whereSeparator: \.isWhitespace).joined(separator: " ").contains("Cost CAD 2.28"))
             }
-            let split = rows.allElementsBoundByIndex.first { $0.frame.intersects(tabFrame) }
-            let bottom = split?.frame.minY ?? tabFrame.minY
-            try app.performAccessibilityAudit(for: [.contrast, .textClipped, .hitRegion,
-                                                     .sufficientElementDescription, .trait]) { issue in
-                guard issue.auditType == .contrast, let element = issue.element,
-                      element.frame.maxY >= bottom else { return false }
-                covered.insert(element.label)
-                return true
-            }
-            if !covered.isEmpty {
+            // A row under a translucent bar must pass an audit while fully visible.
+            var hidden = Set<String>(), verified = Set<String>()
+            for pass in 0..<3 {
                 let top = app.navigationBars.firstMatch.frame.maxY
-                let passed = Set(app.staticTexts.allElementsBoundByIndex.filter {
-                    $0.frame.minY >= top && $0.frame.maxY <= bottom
-                }.map(\.label))
-                app.swipeUp()
-                let upperRow = rows.allElementsBoundByIndex.first { $0.frame.intersects(app.navigationBars.firstMatch.frame) }
-                let visibleTop = upperRow?.frame.maxY ?? top
-                for label in covered {
-                    let matches = app.staticTexts.matching(identifier: label).allElementsBoundByIndex
-                    XCTAssertFalse(matches.isEmpty)
-                    for text in matches {
-                        XCTAssertGreaterThanOrEqual(text.frame.minY, visibleTop)
-                        XCTAssertLessThanOrEqual(text.frame.maxY, tabFrame.minY)
+                let bar = app.tabBars.firstMatch.frame
+                let split = rows.allElementsBoundByIndex.first { $0.frame.intersects(bar) }
+                let bottom = split?.frame.minY ?? bar.minY
+                var obscured = Set<String>()
+                let checks: XCUIAccessibilityAuditType = [.contrast, .textClipped, .hitRegion,
+                                                           .sufficientElementDescription, .trait]
+                try app.performAccessibilityAudit(for: pass == 0 ? checks : .contrast) { issue in
+                    guard issue.auditType == .contrast, let text = issue.element, text.elementType == .staticText,
+                          text.frame.minY < top || text.frame.maxY >= bottom else { return false }
+                    obscured.insert(text.label)
+                    return true
+                }
+                if obscured.isEmpty && hidden.isEmpty { break }
+                for text in app.staticTexts.allElementsBoundByIndex {
+                    let frame = text.frame
+                    if frame.minY >= top, frame.maxY <= bar.minY, !frame.isEmpty, !obscured.contains(text.label) {
+                        verified.insert(text.label)
                     }
                 }
-                try app.performAccessibilityAudit(for: .contrast) { issue in
-                    // Only the split row at the top can rely on its earlier full-visibility audit.
-                    guard let text = issue.element, text.frame.minY < visibleTop else { return false }
-                    return passed.contains(text.label) && !covered.contains(text.label)
-                }
+                hidden.formUnion(obscured)
+                hidden.subtract(verified)
+                if hidden.isEmpty { break }
+                if pass == 0 {
+                    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+                    let end = start.withOffset(CGVector(dx: 0, dy: -app.frame.height * 0.255))
+                    start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.25)
+                } else if pass == 1 { app.swipeUp() }
             }
+            XCTAssertTrue(hidden.isEmpty, "Missing full-visibility contrast checks for \(hidden)")
         }
     }
 
@@ -210,6 +299,30 @@ import XCTest
         XCTAssertLessThanOrEqual(time.frame.maxX, app.frame.maxX)
         XCTAssertLessThanOrEqual(range.frame.maxX, app.frame.maxX)
         XCTAssertEqual(range.value as? String, "326 km")
+    }
+
+    func testHistoryReflowAtAccessibilitySize() throws {
+        launch("trips", size: "UICTContentSizeCategoryAccessibilityXXXL")
+        for tab in ["Trips", "Charges"] {
+            app.tabBars.buttons[tab].tap()
+            let period = app.buttons["history-period"]
+            XCTAssertTrue(period.waitForExistence(timeout: 5))
+            XCTAssertTrue(period.isHittable)
+            let filter = app.buttons["history-filter"]
+            for _ in 0..<3 where !filter.isHittable { app.swipeUp() }
+            XCTAssertTrue(filter.isHittable)
+            let sort = app.buttons["history-sort"]
+            XCTAssertFalse(sort.frame.intersects(filter.frame))
+            for element in [period, sort, filter] {
+                XCTAssertGreaterThanOrEqual(element.frame.minX, app.frame.minX)
+                XCTAssertLessThanOrEqual(element.frame.maxX, app.frame.maxX)
+                XCTAssertGreaterThanOrEqual(element.frame.height, 44)
+            }
+            filter.tap()
+            let bar = app.navigationBars["Filter"]
+            XCTAssertTrue(bar.waitForExistence(timeout: 5))
+            bar.buttons["Cancel"].tap()
+        }
     }
 
     func testDetailsAndTrends() throws {
@@ -232,8 +345,9 @@ import XCTest
         XCTAssertTrue(app.staticTexts["All time"].waitForExistence(timeout: 4))
         XCTAssertEqual(app.otherElements.matching(identifier: "monthly-reading").count, 12)
         let change = app.descendants(matching: .any)["trend-change"]
-        XCTAssertTrue(change.label.hasPrefix("Down 175 km from"))
-        XCTAssertTrue((change.value as? String)?.contains("1,128 km") == true)
+        XCTAssertTrue(change.exists)
+        XCTAssertTrue(change.label.contains("from") || change.label.hasPrefix("Similar"))
+        XCTAssertTrue((change.value as? String)?.contains("km") == true)
         app.buttons["trend-metric"].tap()
         app.buttons["Est. full range"].tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Estimated range at 100%'"))
@@ -508,8 +622,10 @@ import XCTest
         XCTAssertTrue(app.tabBars.buttons["Trips"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["reading-time"].label.contains("Checked"))
         app.tabBars.buttons["Trips"].tap()
-        XCTAssertTrue(app.staticTexts["No completed trips yet."].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.staticTexts["history-count"].label, "0 trips")
+        XCTAssertTrue(app.staticTexts["No matches. Try a different period or filter."].waitForExistence(timeout: 3))
         app.tabBars.buttons["Charges"].tap()
-        XCTAssertTrue(app.staticTexts["No completed charges yet."].exists)
+        XCTAssertEqual(app.staticTexts["history-count"].label, "0 charges")
+        XCTAssertTrue(app.staticTexts["No matches. Try a different period or filter."].exists)
     }
 }

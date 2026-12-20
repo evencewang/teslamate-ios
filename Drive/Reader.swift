@@ -154,7 +154,7 @@ struct Reader: Sendable {
         }
     }
 
-    private func read<Body: AsyncSequence>(_ body: Body, response: URLResponse, expected: URL,
+    func read<Body: AsyncSequence>(_ body: Body, response: URLResponse, expected: URL,
                                            type: String, limit: Int) async throws -> Data where Body.Element == UInt8 {
         guard let http = response as? HTTPURLResponse, http.url == expected else { throw ReadFailure.unsupported }
         switch http.statusCode {
@@ -190,8 +190,14 @@ struct Reader: Sendable {
     where Body.Element == UInt8 {
         var result = try snapshot(await read(body, response: response, expected: url, type: contentType,
                                              limit: source == .standard ? 1_048_576 : 32_768))
-        if source == .history, (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Drive-Cost") == "CAD" {
-            result.editCosts = true
+        if source == .history, let http = response as? HTTPURLResponse {
+            if http.value(forHTTPHeaderField: "X-Drive-Cost") == "CAD" { result.editCosts = true }
+            if http.value(forHTTPHeaderField: "X-Drive-Archive") == "1",
+               let scope = http.value(forHTTPHeaderField: "X-Drive-Scope"), scope.wholeMatch(of: /[a-f0-9]{64}/) != nil {
+                result.archiveScope = scope
+                result.hasArchive = true
+                if http.value(forHTTPHeaderField: "X-Drive-Advice") == "1" { result.hasAdvice = true }
+            }
         }
         return result
     }

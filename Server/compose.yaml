@@ -12,6 +12,8 @@ services:
     environment:
       CF_ACCESS_TEAM: ${CF_ACCESS_TEAM:?Cloudflare team slug required}
       CF_ACCESS_AUD: ${CF_ACCESS_AUD:?Access application audience required}
+      DRIVE_ARCHIVE: ${DRIVE_ARCHIVE:-0}
+      DRIVE_ARCHIVE_OWNER: ${DRIVE_ARCHIVE_OWNER:-}
       PGHOST: ${PGHOST:-database}
       PGDATABASE: ${PGDATABASE:-teslamate}
       PGSSLMODE: ${PGSSLMODE:-disable}

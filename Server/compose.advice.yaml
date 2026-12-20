@@ -1,0 +1,9 @@
+# Optional. Requires DRIVE_ARCHIVE=1 and an explicit DRIVE_ARCHIVE_OWNER digest.
+services:
+  drive:
+    environment:
+      DRIVE_ADVICE: "1"
+      BEDROCK_REGION: ${BEDROCK_REGION:?Bedrock runtime region required}
+      BEDROCK_MODEL: ${BEDROCK_MODEL:?Bedrock model or inference profile ID required}
+    volumes:
+      - ./bedrock-key:/run/secrets/bedrock-key:ro

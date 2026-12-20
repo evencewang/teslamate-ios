@@ -20,6 +20,9 @@ struct Snapshot: Codable, Equatable, Sendable {
     var totals: Totals?
     var odometer: Odometer?
     var editCosts: Bool?
+    var archiveScope: String?
+    var hasArchive: Bool?
+    var hasAdvice: Bool?
     var controlsCarID: Int?
     var status: VehicleStatus?
 
@@ -46,6 +49,9 @@ struct Snapshot: Codable, Equatable, Sendable {
         result.totals = nil
         result.odometer = nil
         result.editCosts = nil
+        result.archiveScope = nil
+        result.hasArchive = nil
+        result.hasAdvice = nil
         result.controlsCarID = nil
         result.status = nil
         return result
@@ -65,6 +71,7 @@ struct Snapshot: Codable, Equatable, Sendable {
               zip(months, months.dropFirst()).allSatisfy({ $0.month < $1.month }),
               snapshot.totals?.valid != false, snapshot.vehicle?.valid != false,
               snapshot.odometer?.valid != false, snapshot.editCosts == nil,
+              snapshot.hasArchive == nil, snapshot.hasAdvice == nil, snapshot.archiveScope == nil,
               (1...Int(Int32.max)).contains(snapshot.controlsCarID ?? 1),
               let zone = snapshot.zone, TimeZone(identifier: zone) != nil,
               ["km", "mi"].contains(snapshot.unit),
@@ -224,7 +231,7 @@ struct Trip: Codable, Equatable, Sendable {
         return km * 3600 / seconds
     }
 
-    fileprivate var valid: Bool {
+    var valid: Bool {
         start.validEvent && (0...525600).contains(minutes) && km.validAmount
         && (1...Int(Int32.max)).contains(id ?? 1) && energyKWh.validAmount
         && (0...31_536_030).contains(seconds ?? 0) && estimatedKm.validAmount
@@ -245,6 +252,7 @@ struct Charge: Codable, Equatable, Sendable {
     var outsideC: Double?
     var id: Int?
     var seconds: Double?
+    var endRangeKm: Double?
     var key: SessionKey { SessionKey(id: id, start: start) }
     var end: Date { start.addingTimeInterval(seconds ?? Double(minutes * 60)) }
 
@@ -253,10 +261,10 @@ struct Charge: Codable, Equatable, Sendable {
         return kWh * 3600 / seconds
     }
 
-    fileprivate var valid: Bool {
+    var valid: Bool {
         start.validEvent && (0...525600).contains(minutes) && kWh.validAmount
         && (0...100).contains(from ?? 0) && (0...100).contains(to ?? 0)
-        && usedKWh.validAmount && cost.validCost && outsideC.validTemperature
+        && usedKWh.validAmount && cost.validCost && outsideC.validTemperature && (0...5000).contains(endRangeKm ?? 0)
         && (1...Int(Int32.max)).contains(id ?? 1) && (0...31_536_030).contains(seconds ?? 0)
     }
 }

@@ -113,6 +113,18 @@ final class ReaderTests: XCTestCase {
         try await check(history, headers: ["Content-Type": "application/json", "X-Drive-Cost": "CAD"],
                         body: payload, expect: .success(owner))
         XCTAssertNil(owner.summary.editCosts)
+        let scope = String(repeating: "a", count: 64)
+        var archive = snapshot
+        archive.hasArchive = true
+        archive.archiveScope = scope
+        archive.hasAdvice = true
+        try await check(history, headers: ["Content-Type": "application/json", "X-Drive-Archive": "1",
+                                           "X-Drive-Scope": scope, "X-Drive-Advice": "1"], body: payload, expect: .success(archive))
+        XCTAssertNil(archive.summary.archiveScope)
+        XCTAssertNil(archive.summary.hasAdvice)
+        XCTAssertThrowsError(try Snapshot.decode(encoder.encode(archive)))
+        try await check(history, headers: ["Content-Type": "application/json", "X-Drive-Archive": "1",
+                                           "X-Drive-Scope": "bad", "X-Drive-Advice": "1"], body: payload, expect: .success(snapshot))
         XCTAssertThrowsError(try Snapshot.decode(encoder.encode(owner)))
         try await check(history, headers: html, body: payload, expect: .failure(.unsupported))
         try await check(history, headers: json, body: "{}", expect: .failure(.unsupported))

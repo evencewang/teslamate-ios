@@ -24,14 +24,30 @@ Standard needs no extra server software. For history, follow the [add-on setup o
 
 ## Explore the readings
 
-- **Overview** shows battery, range and charging power. Tap the clock for the exact sample time (**Recorded**) and last successful refresh (**Checked**). The add-on flags readings older than 30 minutes. The [tire diagram](Screenshots/Tires.png) uses the last full vehicle sample, which can be older. Expand **Vehicle details** for more readings. Tap **Driven** or **Energy added** to open the full week. Pick a day on either chart to see its total, then choose **Last 7 days** to reset.
-- **[Trips](Screenshots/Trips.png)** shows daily distance and up to 40 completed drives. Each clock marks a departure time. Tap a drive for speed, elevation change, estimated energy use and a route map.
-- **[Charges](Screenshots/Charges.png)** shows daily energy added and up to 40 sessions. Each ring shows the battery level before and after charging. Tap a session for estimated grid energy, efficiency and recorded cost.
-- **[Trends](Screenshots/Trends.png)** compares 12 calendar months and shows all-time totals. Switch distance or energy added to seven days, then tap a bar or choose a date to see its value. The add-on groups completed sessions by end date in the server’s time zone.
+- **Overview** shows battery, range and charging power. Tap the clock for the exact sample time (**Recorded**) and last successful refresh (**Checked**). The add-on flags readings older than 30 minutes. The [tire diagram](Screenshots/Tires.png) uses the last full vehicle sample, which can be older. Expand **Vehicle details** for more readings. Tap **Driven** or **Energy added** to open the last seven days. The optional lifetime reader links the odometer gap to trips without a measured distance.
+- **[Trips](Screenshots/Trips.png)** shows drives completed in the chosen period. Each clock marks a completion time. Tap a drive for speed, elevation change, estimated energy use and a route map.
+- **[Charges](Screenshots/Charges.png)** shows energy added, known cost and matching sessions. Each ring shows the battery level before and after charging. Tap a session for estimated grid energy, efficiency and recorded cost.
+- **[Trends](Screenshots/Trends.png)** shows seven days or twelve months at a time. With lifetime access, use the arrows to page back, open the trips and charges behind each metric, compare dates, review personal records and see consumption by outside temperature or trip length. Those patterns describe recorded drives and cannot establish why consumption changed.
 
 Standard shows usable charge when TeslaMate reports a cold-weather reduction. The add-on shows total charge and rated range.
 
 In **Settings → Display units**, choose km or mi, °C or °F, and bar or psi independently. Each setting defaults to TeslaMate’s preference. These choices affect only this device.
+
+### Lifetime history
+
+Enable [owner-only lifetime access](Server/README.md#lifetime-history) for the full set of recorded sessions. **Trips** and **Charges** start at the last seven days. Tap the calendar for Today, Yesterday, This month, Lifetime, one day or an inclusive From/Through range. No calendar events are accessed. Sessions count once, on the day they **end** in TeslaMate’s reporting time zone. Tap a bar to narrow the list and use the back link to restore the previous range.
+
+Sort by date, duration, distance, energy, consumption, speed, elevation or temperature as applicable. Charges include battery percentages, grid energy, pricing and efficiency. Choose a minimum, maximum or quick filter separately. Missing values sort last. Change the sort without losing the filter. Charts and totals use the same matches as the list. A recent-only server shows a limited list and cannot provide lifetime filters.
+
+**Offline access** is optional. After loading Trips, Charges or Trends, open Settings and enable **Keep history on this iPhone**. This requires an expiring, saved Access session. The app shows when the last complete copy was checked. Switching sources, disconnecting or losing authorization clears the copy. The app checks for changes during refresh and discards unfinished downloads. No route is saved with the archive.
+
+### Reports
+
+Open **Trends → Consumption reports** for the last completed week (Monday through Sunday), month or year. Use the arrows to browse earlier periods. Driving energy and consumption use the same drives with both measurements. For complete periods, the energy change is split into the effect of distance at the previous rate and the effect of consumption at the new distance. The report marks partial periods and shows sample counts. Zero-cost charges count as priced. Weighted grid prices and charging efficiency use separate matched samples.
+
+Enable report notifications individually in Settings. These are scheduled iPhone reminders. Tapping one opens its report without putting readings on the lock screen. The phone must have notification permission and the app must still be provisioned. Generic reminders continue during sign-in expiry. A tapped report waits for matching history after sign-in. A device-only Keychain marker associates reminders with the active vehicle without granting access. Disconnecting, switching sources or a confirmed loss of archive access clears the schedule. If the reporting zone changes, enable the reminders again.
+
+Suggested checks link to relevant readings. When an administrator explicitly enables [Bedrock prioritization](Server/README.md#optional-report-prioritization), the owner can request it for the most recent completed period. Only aggregate counts and eligible check names go to Bedrock. Data, calculations and local checks work without it. Suggestions never run actions.
 
 ### Odometer
 
@@ -43,7 +59,7 @@ For a missing trip distance the add-on estimates the odometer at each endpoint b
 
 Trip energy is estimated from the drop in TeslaMate’s preferred range and the car’s efficiency factor. **Est. full range** uses sessions that ended with at least 50% battery to estimate range at 100%. It cannot diagnose battery health.
 
-**Known cost** sums only priced sessions. Check **Priced charges** for coverage. TeslaMate stores numbers without a currency code. The app does no currency conversion.
+**Known cost** sums only priced sessions. Check **Priced charges** for coverage. TeslaMate stores numbers without a currency code. The app does no currency conversion. Older charges outside the recent dashboard set are view-only.
 
 If your prices are in Canadian dollars, an administrator can [enable CAD cost editing for one account](Server/README.md#optional-cad-cost-editing). In **Charges**, open a completed session and choose **Add cost** or **Edit cost**. Enter the total in CAD. The app shows CAD/kWh using positive grid energy, falling back to battery energy when needed. With no usable energy reading, only the total is shown.
 
@@ -101,7 +117,7 @@ When you open a drive or the vehicle location map, OpenFreeMap receives tile req
 
 ## Privacy
 
-The sign-in window uses a temporary browser session. The device-only Keychain holds the connection settings, expiring Access session and a small summary for offline use. Trip and charging history, trends and detailed vehicle readings, including lock and window status, stay in memory. **Settings → Disconnect TeslaMate** clears the saved connection, session and summary on this iPhone.
+The sign-in window uses a temporary browser session. The device-only Keychain holds the connection settings, expiring Access session and a small summary for offline use. History stays in memory by default. The optional offline copy contains times and session metrics. It is encrypted with a device-only Keychain key, protected while locked and excluded from device backups. Detailed vehicle status and maps stay out of the file. **Settings → Disconnect TeslaMate** clears the saved connection, session, summary, offline history and report notifications.
 
 TeslaMate’s dashboard HTML can include a VIN and precise location. The app ignores the VIN and reads the location only when you open the map. The history snapshot excludes both fields. Neither data source needs Tesla credentials, database passwords or service tokens on the phone.
 

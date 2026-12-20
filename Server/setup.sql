@@ -30,7 +30,7 @@ CREATE SCHEMA atrium_mobile AUTHORIZATION drive_view_owner;
 SET LOCAL ROLE drive_view_owner;
 \ir snapshot.sql
 GRANT USAGE ON SCHEMA atrium_mobile TO drive_reader;
-GRANT SELECT ON atrium_mobile.snapshot TO drive_reader;
+GRANT SELECT ON atrium_mobile.snapshot, atrium_mobile.archive_scope, atrium_mobile.archive, atrium_mobile.archive_pages TO drive_reader;
 RESET ROLE;
 -- A PUBLIC grant on an older installation would also apply to the new reader.
 DO $guard$
