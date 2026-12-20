@@ -204,6 +204,10 @@ import XCTest
         XCTAssertTrue(battery.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(battery.frame.height, original)
         XCTAssertGreaterThan(range.frame.minY, battery.frame.maxY)
+        let time = app.buttons["reading-time"]
+        XCTAssertGreaterThanOrEqual(time.frame.minY, range.frame.maxY - 1)
+        XCTAssertEqual(time.frame.minX, battery.frame.minX, accuracy: 1)
+        XCTAssertLessThanOrEqual(time.frame.maxX, app.frame.maxX)
         XCTAssertLessThanOrEqual(range.frame.maxX, app.frame.maxX)
         XCTAssertEqual(range.value as? String, "326 km")
     }
@@ -302,10 +306,20 @@ import XCTest
 
     func testOpenAndUnreportedVehicleStatus() throws {
         for example in ["open", "unreported"] {
-            launch(example)
+            launch(example, size: example == "unreported" ? "UICTContentSizeCategoryM" : nil)
             let entry = app.buttons["vehicle-controls"]
             XCTAssertTrue(entry.waitForExistence(timeout: 8))
             let open = example == "open"
+            let battery = app.staticTexts["Battery"].frame
+            let range = app.staticTexts["Rated range"].frame
+            let time = app.buttons["reading-time"]
+            XCTAssertEqual(range.midY, battery.midY, accuracy: 1)
+            XCTAssertGreaterThan(range.minX, battery.maxX)
+            XCTAssertEqual(time.frame.minX, battery.minX, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(time.frame.minY, battery.maxY - 1)
+            XCTAssertGreaterThanOrEqual(time.frame.height, 44)
+            XCTAssertLessThanOrEqual(time.frame.maxX, app.frame.maxX)
+            XCTAssertTrue(time.label.contains(open ? "Recorded" : "Stale reading"))
             XCTAssertEqual(app.descendants(matching: .any)["status-locks"].value as? String, open ? "Unlocked" : "Unknown")
             XCTAssertEqual(app.buttons["quick-locks"].value as? String, open ? "Last known. Unlocked" : "Last known. Unknown")
             XCTAssertEqual(app.buttons["quick-windows"].value as? String, open ? "Last known. Open or vented" : "Last known. Unknown")
@@ -492,6 +506,7 @@ import XCTest
         XCTAssertTrue(app.staticTexts["History unavailable"].waitForExistence(timeout: 3))
         launch("empty")
         XCTAssertTrue(app.tabBars.buttons["Trips"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["reading-time"].label.contains("Checked"))
         app.tabBars.buttons["Trips"].tap()
         XCTAssertTrue(app.staticTexts["No completed trips yet."].waitForExistence(timeout: 3))
         app.tabBars.buttons["Charges"].tap()

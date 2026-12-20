@@ -52,6 +52,8 @@ final class DriveStore {
                 reading?.status = VehicleStatus(state: "online", locked: false, windowsOpen: true,
                                                 driverFront: true, passengerRear: true, trunkOpen: true, feedAt: .now)
             } else if example == "unreported" {
+                reading?.recordedAt = .now.addingTimeInterval(-37 * 60)
+                reading?.vehicle?.chargeLimit = nil
                 reading?.status = VehicleStatus(state: "offline", feedAt: .now)
             } else if example == "empty" {
                 reading = Snapshot(unit: "km", state: "unknown", week: [], trips: [], charges: [])

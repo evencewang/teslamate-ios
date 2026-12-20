@@ -72,18 +72,14 @@ struct Dashboard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             TimelineView(.periodic(from: .now, by: 60)) { context in
-                ViewThatFits(in: .horizontal) {
-                    if !size.isAccessibilitySize {
-                        HStack(alignment: .bottom, spacing: 8) {
-                            readings.fixedSize()
-                            Spacer(minLength: 0)
-                            timestamps(at: context.date).fixedSize()
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 0) { readings; timestamps(at: context.date) }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 0) {
+                    readings
+                    timestamps(at: context.date)
                 }
             }
+            .font(.subheadline.weight(.medium))
+            .monospacedDigit()
+            .foregroundStyle(Color.detailText)
             .padding(.horizontal, 6)
             VehiclePortrait()
                 .frame(maxWidth: heightClass == .compact ? 312 : 500)
@@ -94,26 +90,25 @@ struct Dashboard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var readings: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            if snapshot.battery != nil || snapshot.rangeKm != nil {
-                let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-                                                      : AnyLayout(HStackLayout(spacing: 10))
-                layout {
-                    battery
-                    if !size.isAccessibilitySize { Divider().frame(height: 14) }
-                    range
+    @ViewBuilder private var readings: some View {
+        if snapshot.battery != nil || snapshot.rangeKm != nil {
+            ViewThatFits(in: .horizontal) {
+                if !size.isAccessibilitySize {
+                    HStack(alignment: .firstTextBaseline, spacing: 9) {
+                        battery
+                        Text("·").accessibilityHidden(true)
+                        range
+                    }
+                    .fixedSize()
                 }
-                .font(.subheadline.weight(.semibold)).monospacedDigit()
-                .foregroundStyle(Color.detailText)
-            } else {
-                Text("No battery reading yet.").foregroundStyle(Color.detailText)
+                VStack(alignment: .leading, spacing: 5) { battery; range }
             }
-            state
+        } else {
+            Text("No battery reading yet.")
         }
     }
 
-    private var state: some View {
+    private var state: String {
         let status = snapshot.lastKnown
         let title = switch status.state {
         case "asleep": "Asleep"
@@ -129,10 +124,7 @@ struct Dashboard: View {
         let power = active ? snapshot.powerKW.map { quantity($0, unit: "kW") } : nil
         let plugged = !charging && status.pluggedIn == true ? "Plugged in" : nil
         let limit = !active ? snapshot.vehicle?.chargeLimit.map { "Limit \($0)%" } : nil
-        return Text([title, power, plugged, limit].compactMap { $0 }.joined(separator: " · "))
-            .font(.subheadline.weight(.medium)).monospacedDigit()
-            .foregroundStyle(charging ? Color.charging : Color.detailText)
-            .fixedSize(horizontal: false, vertical: true)
+        return [title, power, plugged, limit].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var battery: some View {
@@ -164,18 +156,12 @@ struct Dashboard: View {
     }
 
     private var range: some View {
-        let title = (snapshot.rangeKind ?? "Rated") + " range"
+        let kind = snapshot.rangeKind ?? "Rated"
         let distance = snapshot.distance(snapshot.rangeKm)
-        return HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(quantity(distance, unit: snapshot.unit, precision: 0))
-            if distance != nil {
-                Text((snapshot.rangeKind ?? "Rated").lowercased()).font(.subheadline).foregroundStyle(Color.detailText)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isStaticText)
-        .accessibilityLabel(title)
-        .accessibilityValue(quantity(distance, unit: snapshot.unit, precision: 0))
+        let value = quantity(distance, unit: snapshot.unit, precision: 0)
+        return Text(distance == nil ? value : "\(value) \(kind.lowercased())")
+            .accessibilityLabel("\(kind) range")
+            .accessibilityValue(value)
     }
 
     private func timestamps(at now: Date) -> some View {
@@ -183,20 +169,32 @@ struct Dashboard: View {
         let age = abs(now.timeIntervalSince(date)) < 60
             ? "just now" : date.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
         let stale = snapshot.recordedAt.map { now.timeIntervalSince($0) > 30 * 60 } ?? false
-        let title = stale ? "Stale reading · \(age)" : (snapshot.recordedAt == nil ? "Checked \(age)" : age)
+        let title = stale ? "Stale · \(age)" : (snapshot.recordedAt == nil ? "Checked \(age)" : age)
+        let spokenTime = stale ? "Stale reading, \(age)" : (snapshot.recordedAt == nil ? title : "Recorded \(age)")
+        let reading = state
+        let status = Text(reading).foregroundStyle(charging ? Color.charging : Color.detailText)
+        let time = Label {
+            Text(title)
+        } icon: {
+            Image(systemName: stale ? "clock.badge.exclamationmark" : "clock")
+                .foregroundStyle(stale ? Color.vehicleWarning : Color.detailText)
+        }
         let format = Date.FormatStyle(timeZone: snapshot.timeZone)
             .month(.abbreviated).day().year().hour().minute().second().timeZone(.specificName(.short))
         return Button {
             showTimestamps = true
         } label: {
-            Label(title, systemImage: stale ? "clock.badge.exclamationmark" : "clock")
-                .font(.footnote.weight(stale ? .semibold : .regular))
-                .foregroundStyle(stale ? Color.primary : Color.detailText)
-                .frame(minHeight: 44)
-                .contentShape(.rect)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 14) { status; time }.fixedSize()
+                VStack(alignment: .leading, spacing: 5) { status; time }
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 5)
+            .frame(minHeight: 44, alignment: .leading)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(snapshot.recordedAt != nil && !stale ? "Recorded \(age)" : title)
+        .accessibilityLabel("\(reading). \(spokenTime)")
         .accessibilityHint("Shows recording and refresh times.")
         .accessibilityIdentifier("reading-time")
         .popover(isPresented: $showTimestamps) {
