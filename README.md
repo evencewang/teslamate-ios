@@ -63,7 +63,7 @@ The [separate command service](Commands/README.md) supports one owner and one ca
 
 **Controls → ••• → Virtual key** opens the same instructions later. The app offers help after a new connection or a key rejection. Opening Controls never sends a test command or checks pairing through Tesla.
 
-With controls enabled, the four shortcuts below the car open **Locks**, **[Climate](Screenshots/Climate.png)**, **Charging** and **Trunks**. Opening a panel sends no command. **Controls** shows all actions together, including the windows, lights and horn. You can still reach **[Last trip](Screenshots/Trip.png)**, **Last charge** and **Location** from Overview.
+With controls enabled, the five shortcuts below the car open **Trunks**, **[Climate](Screenshots/Climate.png)**, **Locks**, **Windows** and **Charging**. Opening a panel sends no command. **Controls** shows all actions together, including the windows, lights and horn. You can still reach **[Last trip](Screenshots/Trip.png)**, **Last charge** and **Location** from Overview.
 
 The sliders propose a cabin temperature or charge limit. Tap **Set** to review the exact value. Every live action requires confirmation and fresh Face ID, Touch ID or passcode approval. The server checks your iPhone’s signature for that action. Linking and disconnecting also require approval.
 

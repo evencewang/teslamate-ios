@@ -23,7 +23,7 @@ struct TripMapView: View {
                 Button {
                     showing = true
                 } label: {
-                    VehicleRow(title: "Location", symbol: "location.fill")
+                    VehicleRow(title: "Location", symbol: "location.north.fill", detail: "Last recorded position")
                 }
                 .accessibilityLabel("Vehicle location")
                 .accessibilityIdentifier("vehicle-location")

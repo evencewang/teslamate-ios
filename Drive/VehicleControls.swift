@@ -2,13 +2,14 @@ import SwiftUI
 import AuthenticationServices
 
 private enum Shortcut: String, Identifiable, CaseIterable {
-    case locks = "Locks", climate = "Climate", charging = "Charging", trunks = "Trunks"
+    case trunks = "Trunks", climate = "Climate", locks = "Locks", windows = "Windows", charging = "Charging"
     var id: Self { self }
 
     func icon(for status: VehicleStatus) -> String {
         switch self {
         case .locks: status.locked.map { $0 ? "lock.fill" : "lock.open.fill" } ?? "lock"
         case .climate: status.climateOn == true ? "fanblades.fill" : "fanblades"
+        case .windows: status.windowsOpen == true ? "window.vertical.open" : "window.vertical.closed"
         case .charging: status.state == "charging" ? "bolt.fill" : "bolt"
         case .trunks:
             status.trunkOpen == true ? "car.side.rear.open" : status.frunkOpen == true ? "car.side.front.open" : "car.side"
@@ -18,6 +19,7 @@ private enum Shortcut: String, Identifiable, CaseIterable {
     func value(for status: VehicleStatus) -> String {
         switch self {
         case .locks: return status.locked.map { $0 ? "Locked" : "Unlocked" } ?? "Unknown"
+        case .windows: return status.windowsOpen.map { $0 ? "Open or vented" : "Closed" } ?? "Unknown"
         case .climate: return status.climateOn.map { $0 ? "On" : "Off" } ?? "Unknown"
         case .charging:
             if status.state == "charging" { return "Charging" }
@@ -31,10 +33,11 @@ private enum Shortcut: String, Identifiable, CaseIterable {
 
     func color(for status: VehicleStatus) -> Color {
         switch self {
-        case .locks: status.locked == false ? .vehicleWarning : .primary
-        case .climate: status.climateOn == true ? .accentColor : .primary
-        case .charging: status.state == "charging" ? .charging : .primary
-        case .trunks: status.frunkOpen == true || status.trunkOpen == true ? .vehicleWarning : .primary
+        case .locks: status.locked == false ? .vehicleWarning : .detailText
+        case .windows: status.windowsOpen == true ? .vehicleWarning : .detailText
+        case .climate: status.climateOn == true ? .accentColor : .detailText
+        case .charging: status.state == "charging" ? .charging : .detailText
+        case .trunks: status.frunkOpen == true || status.trunkOpen == true ? .vehicleWarning : .detailText
         }
     }
 }
@@ -57,7 +60,7 @@ struct VehicleControls: View {
                     } icon: {
                         Image(systemName: item.icon(for: status))
                             .overlay(alignment: .bottomTrailing) {
-                                if item == .locks && status.locked == nil {
+                                if (item == .locks && status.locked == nil) || (item == .windows && status.windowsOpen == nil) {
                                     Image(systemName: "questionmark.circle.fill")
                                         .font(.caption.bold()).background(Color.driveCanvas, in: Circle())
                                         .offset(x: 5, y: 3)
@@ -68,7 +71,7 @@ struct VehicleControls: View {
                         label.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true).contentShape(.rect)
                     } else {
-                        label.labelStyle(.iconOnly).font(.system(size: 24, weight: .regular))
+                        label.labelStyle(.iconOnly).font(.system(size: 22, weight: .medium))
                             .frame(maxWidth: .infinity, minHeight: 60).contentShape(.rect)
                     }
                 }
@@ -79,7 +82,7 @@ struct VehicleControls: View {
                 .accessibilityIdentifier("quick-" + item.rawValue.lowercased())
             }
         }
-        .padding(.vertical, 4)
+        .padding(.bottom, 6)
         .disabled(fleet.busy || fleet.unconfirmed)
         .sheet(item: $shortcut) { item in
             NavigationStack {
@@ -96,6 +99,11 @@ struct VehicleControls: View {
             .coveredWhenInactive()
         }
 
+        VehicleStatusStrip(status: status, compact: true)
+            .padding(.vertical, 14).padding(.horizontal, 12)
+            .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: 8))
+            .padding(.horizontal, -10).padding(.bottom, 9)
+
         NavigationLink {
             ControlsPage(snapshot: snapshot, fleet: fleet)
         } label: {
@@ -105,6 +113,22 @@ struct VehicleControls: View {
         .accessibilityLabel("Vehicle controls")
         .accessibilityValue(fleet.busy ? "In progress" : fleet.unconfirmed ? "Command unconfirmed" : "")
         .accessibilityIdentifier("vehicle-controls")
+
+        let temperature = snapshot.vehicle?.insideC.map { "Interior " + snapshot.temperature($0) }
+        shortcutRow(.climate, symbol: "fanblades.fill", detail: temperature)
+        TripMapView(trip: nil)
+        let charge = status.state == "charging" ? snapshot.vehicle?.chargeLimit.map { "Limit \($0)%" }
+                                                : Shortcut.charging.value(for: status)
+        shortcutRow(.charging, symbol: "bolt.fill", detail: charge)
+    }
+
+    private func shortcutRow(_ item: Shortcut, symbol: String, detail: String?) -> some View {
+        Button { shortcut = item } label: {
+            VehicleRow(title: item.rawValue, symbol: symbol, detail: detail)
+        }
+        .accessibilityIdentifier("row-" + item.rawValue.lowercased())
+        .accessibilityHint("Opens controls. No command is sent.")
+        .disabled(fleet.busy || fleet.unconfirmed)
     }
 }
 
@@ -557,8 +581,7 @@ private struct ControlsPage: View {
             adjustment(climate: true)
         case .charging:
             if !size.isAccessibilitySize {
-                Image("DriveCar").resizable().scaledToFit().frame(maxWidth: 310)
-                    .allowsHitTesting(false).accessibilityHidden(true)
+                VehiclePortrait().frame(maxWidth: 460).padding(.horizontal, -20)
             }
             if let reading {
                 ChargeProgress(snapshot: reading)
@@ -568,13 +591,17 @@ private struct ControlsPage: View {
                 }
             }
             adjustment(climate: false)
-        case .locks, .trunks:
+        case .locks, .trunks, .windows:
             if !size.isAccessibilitySize, heightClass != .compact {
                 car.containerRelativeFrame(.vertical) { height, _ in min(420, height * 0.53) }
             }
             let layout = size >= .xxLarge ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
             layout {
-                if shortcut == .locks { locks } else { compartments }
+                switch shortcut {
+                case .locks: locks
+                case .windows: windows
+                default: compartments
+                }
             }
             .padding(.vertical, 18)
         }

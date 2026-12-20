@@ -22,8 +22,8 @@ import XCTest
         app.buttons["History add-on"].tap()
         app.buttons["Try demo"].tap()
         XCTAssertTrue(app.staticTexts["Demo data"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.otherElements["Battery"].exists)
-        XCTAssertTrue(app.otherElements["Rated range"].exists)
+        XCTAssertTrue(app.staticTexts["Battery"].exists)
+        XCTAssertTrue(app.staticTexts["Rated range"].exists)
         XCTAssertTrue(app.staticTexts["Vehicle"].exists)
         app.tabBars.buttons["Trips"].tap()
         XCTAssertTrue(app.staticTexts["Recent trips"].waitForExistence(timeout: 3))
@@ -82,6 +82,39 @@ import XCTest
         }
     }
 
+    func testVehicleProportionsOnOverviewAndCharging() throws {
+        let initial = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = initial }
+        launch("asleep", size: "UICTContentSizeCategoryL")
+        let charge = app.buttons["quick-charging"]
+        XCTAssertTrue(charge.waitForExistence(timeout: 8))
+        func checkCar() throws {
+            // In this fixture the paint is the only red area. Exclude the soft floor reflection.
+            let image = try XCTUnwrap(app.screenshot().image.cgImage)
+            let width = 360, height = width * image.height / image.width
+            let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            var bounds = CGRect.null
+            for i in 0..<(width * height) {
+                let r = Int(bytes[4 * i])
+                if r > 76, r > 2 * Int(bytes[4 * i + 1]), r > 2 * Int(bytes[4 * i + 2]) {
+                    bounds = bounds.union(CGRect(x: i % width, y: i / width, width: 1, height: 1))
+                }
+            }
+            XCTAssertEqual(bounds.width, CGFloat(width) * 0.665, accuracy: 8)
+            XCTAssertEqual(bounds.width / bounds.height, 1.75, accuracy: 0.06)
+            XCTAssertEqual(bounds.midX, CGFloat(width) / 2, accuracy: 5)
+        }
+        try checkCar()
+        charge.tap()
+        XCTAssertTrue(app.navigationBars["Charging"].waitForExistence(timeout: 5))
+        try checkCar()
+    }
+
     func testOverviewShortcutsOpenOnlyTheSelectedDetail() {
         launch("trips")
         XCTAssertTrue(app.buttons["last-trip"].waitForExistence(timeout: 8))
@@ -106,9 +139,9 @@ import XCTest
 
     func testHistoryAccessibility() throws {
         launch("trips")
-        XCTAssertTrue(app.otherElements["Battery"].waitForExistence(timeout: 10))
-        XCTAssertEqual(app.otherElements["Battery"].value as? String, "74 percent")
-        XCTAssertEqual(app.otherElements["Rated range"].value as? String, "326 km")
+        XCTAssertTrue(app.staticTexts["Battery"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["Battery"].value as? String, "74 percent")
+        XCTAssertEqual(app.staticTexts["Rated range"].value as? String, "326 km")
         for unit in ["km", "kWh"] {
             app.tabBars.buttons[unit == "km" ? "Trips" : "Charges"].tap()
             // Check the chart's actual accessibility data, including zero days, instead of axis OCR.
@@ -163,8 +196,8 @@ import XCTest
 
     func testLargestAccessibilitySizeReflowsTheDashboard() {
         launch("trips", size: "UICTContentSizeCategoryL")
-        let battery = app.otherElements["Battery"]
-        let range = app.otherElements["Rated range"]
+        let battery = app.staticTexts["Battery"]
+        let range = app.staticTexts["Rated range"]
         XCTAssertTrue(battery.waitForExistence(timeout: 10))
         let original = battery.frame.height
         launch("trips", size: "UICTContentSizeCategoryAccessibilityXXXL")
@@ -243,7 +276,7 @@ import XCTest
         choose("Distance", "mi")
         app.navigationBars["Settings"].buttons["Done"].tap()
         XCTAssertTrue((app.otherElements["Front tires · L / R"].value as? String)?.contains("2.84 / 2.88 bar") == true)
-        XCTAssertEqual(app.otherElements["Rated range"].value as? String, "203 mi")
+        XCTAssertEqual(app.staticTexts["Rated range"].value as? String, "203 mi")
         app.buttons["Settings"].tap()
         choose("Tire pressure", "Automatic (psi)")
         choose("Distance", "Automatic (km)")
@@ -275,6 +308,7 @@ import XCTest
             let open = example == "open"
             XCTAssertEqual(app.descendants(matching: .any)["status-locks"].value as? String, open ? "Unlocked" : "Unknown")
             XCTAssertEqual(app.buttons["quick-locks"].value as? String, open ? "Last known. Unlocked" : "Last known. Unknown")
+            XCTAssertEqual(app.buttons["quick-windows"].value as? String, open ? "Last known. Open or vented" : "Last known. Unknown")
             entry.tap()
             XCTAssertTrue(app.navigationBars["Controls"].waitForExistence(timeout: 5))
             let status = app.descendants(matching: .any)["status-vehicle"]
@@ -291,6 +325,7 @@ import XCTest
         launch("trips")
         for (name, action, title) in [
             ("Locks", "unlock", "Unlock doors?"),
+            ("Windows", "ventWindows", "Vent windows?"),
             ("Climate", "climateOn", "Start climate?"),
             ("Charging", "chargeStop", "Stop charging?"),
             ("Trunks", "frunk", "Open frunk?")
@@ -311,6 +346,27 @@ import XCTest
             XCTAssertTrue(command.isHittable)
             command.tap()
             XCTAssertTrue(app.alerts[title].waitForExistence(timeout: 4))
+            app.alerts.buttons["Cancel"].tap()
+            XCTAssertFalse(app.staticTexts["Simulated. No command sent."].exists)
+            bar.buttons["Done"].tap()
+            XCTAssertTrue(bar.waitForNonExistence(timeout: 4))
+        }
+    }
+
+    func testOverviewRowsOpenTheSameControlsWithoutSending() {
+        launch("trips")
+        for (name, action) in [("Climate", "climateOn"), ("Charging", "chargeStart")] {
+            let row = app.buttons["row-" + name.lowercased()]
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            if !row.isHittable { app.swipeUp() }
+            row.tap()
+            let bar = app.navigationBars[name]
+            XCTAssertTrue(bar.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+            let start = app.buttons["fleet-" + action]
+            if !start.isHittable { app.swipeUp() }
+            start.tap()
+            XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 4))
             app.alerts.buttons["Cancel"].tap()
             XCTAssertFalse(app.staticTexts["Simulated. No command sent."].exists)
             bar.buttons["Done"].tap()

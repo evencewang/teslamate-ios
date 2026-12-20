@@ -38,28 +38,24 @@ struct VehicleRow: View {
     let title: String
     let symbol: String
     var detail: String?
-    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 13) {
             Image(systemName: symbol)
-                .font(.system(size: 21, weight: .medium))
-                .frame(width: 26).foregroundStyle(Color.detailText).accessibilityHidden(true)
-            let columns = size >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                                          : AnyLayout(HStackLayout(spacing: 8))
-            columns {
+                .font(.system(size: 20, weight: .medium))
+                .frame(width: 24).foregroundStyle(Color.detailText).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body.weight(.semibold))
-                if size < .xxLarge { Spacer(minLength: 0) }
                 if let detail {
-                    Text(detail).font(.subheadline).monospacedDigit().foregroundStyle(Color.detailText)
+                    Text(detail).font(.footnote.weight(.medium)).monospacedDigit().foregroundStyle(Color.detailText)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "chevron.forward").font(.footnote.weight(.medium))
+            Image(systemName: "chevron.forward").font(.subheadline.weight(.semibold))
                 .foregroundStyle(Color.secondary).accessibilityHidden(true)
         }
-        .padding(.vertical, 10)
+        .padding(.horizontal, 5).padding(.vertical, 10)
         .frame(minHeight: 56)
         .foregroundStyle(.primary)
         .contentShape(.rect)
@@ -112,7 +108,7 @@ struct RootView: View {
                             .safeAreaInset(edge: .top, spacing: 0) {
                                 if page == .overview {
                                     vehicleHeader
-                                        .padding(.horizontal, 20)
+                                        .padding(.horizontal, 26)
                                         .background(Color.driveCanvas.ignoresSafeArea(edges: .top))
                                 }
                             }
@@ -244,8 +240,13 @@ struct RootView: View {
         VStack(spacing: 0) {
             if signedIn, let fleet = store.fleet, store.isDemo || snapshot.controlsCarID != nil {
                 VehicleControls(snapshot: snapshot, fleet: fleet)
+            } else {
+                let status = snapshot.lastKnown
+                if snapshot.status != nil || status.locked != nil || status.windowsOpen != nil || snapshot.controlsCarID != nil {
+                    VehicleStatusStrip(status: status, compact: true).padding(.vertical, 10)
+                }
+                if signedIn { TripMapView(trip: nil) }
             }
-            if signedIn { TripMapView(trip: nil) }
             if let trip = snapshot.trips?.first {
                 NavigationLink { HistoryDetail(snapshot: snapshot, entry: .trip(trip)) } label: {
                     VehicleRow(title: "Last trip", symbol: "road.lanes", detail: snapshot.tripDistance(trip))
@@ -275,7 +276,7 @@ struct RootView: View {
             } else {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text(title).font(.title.bold())
+                        Text(title).font(.title2.weight(.semibold))
                         if store.isDemo { Text("Demo data").font(.caption).foregroundStyle(Color.detailText) }
                     }
                     Text(store.isDemo ? "Demo data" : title).font(.title2.bold())
@@ -283,19 +284,24 @@ struct RootView: View {
                 .accessibilityAddTraits(.isHeader)
             }
             Spacer(minLength: 0)
+            if store.isDemo {
+                Button { store.disconnect() } label: {
+                    Text("Done").font(.body.weight(.medium))
+                        .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                }
+            } else {
+                refreshButton
+            }
             settingsButton
-            refreshButton
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .buttonStyle(.plain)
         .font(.title3)
-        .padding(.top, 6)
-        .padding(.bottom, 4)
     }
 
     private var settingsButton: some View {
         Button { settings = true } label: {
-            Image(systemName: "gearshape").frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+            Image(systemName: "line.3.horizontal").frame(minWidth: 44, minHeight: 44).contentShape(.rect)
         }
         .accessibilityLabel("Settings")
         .disabled(store.busy || store.fleet?.busy == true)

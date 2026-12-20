@@ -14,6 +14,52 @@ extension Color {
     })
 }
 
+struct VehiclePortrait: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        Canvas { context, size in
+            let car = context.resolve(Image("DriveCar"))
+            let width = size.width * 0.79
+            let height = width * car.size.height / car.size.width
+            let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+
+            context.drawLayer { floor in
+                floor.translateBy(x: size.width / 2, y: size.height * 0.59)
+                floor.scaleBy(x: 1, y: 0.40)
+                let radius = size.width * 0.50
+                let light = dark ? Color(red: 0.52, green: 0.55, blue: 0.61) : Color.black
+                floor.fill(Path(ellipseIn: CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2)),
+                           with: .radialGradient(Gradient(colors: [light.opacity(dark ? 0.42 : 0.13), light.opacity(0)]),
+                                                 center: .zero, startRadius: 0, endRadius: radius))
+            }
+
+            // Align the wheel contact line with the floor. Only the reflection is inverted.
+            context.translateBy(x: size.width * 0.492, y: size.height * 0.43)
+            context.rotate(by: .degrees(-3.5))
+            context.translateBy(x: -width / 2, y: -height / 2)
+            context.drawLayer { reflection in
+                reflection.opacity = dark ? 0.22 : 0.07
+                reflection.clipToLayer { mask in
+                    mask.fill(Path(CGRect(x: 0, y: 0, width: width, height: height * 1.6)),
+                              with: .linearGradient(Gradient(colors: [.black, .clear]),
+                                                    startPoint: CGPoint(x: 0, y: height * 0.64),
+                                                    endPoint: CGPoint(x: 0, y: height * 1.07)))
+                }
+                reflection.addFilter(.blur(radius: 1.2))
+                reflection.concatenate(CGAffineTransform(a: 1, b: -0.75, c: 0, d: -1, tx: 0, ty: height * 2.4))
+                reflection.draw(car, in: bounds)
+            }
+            context.addFilter(.shadow(color: .black.opacity(dark ? 0.72 : 0.32), radius: 6, x: 0, y: 6))
+            context.draw(car, in: bounds)
+        }
+        .aspectRatio(1.95, contentMode: .fit)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 struct Dashboard: View {
     let snapshot: Snapshot
     let checkedAt: Date
@@ -25,45 +71,46 @@ struct Dashboard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if snapshot.battery != nil || snapshot.rangeKm != nil {
-                let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-                                                      : AnyLayout(HStackLayout(spacing: 12))
-                layout {
-                    battery
-                    if !size.isAccessibilitySize { Divider().frame(height: 15) }
-                    range
-                }
-                .font(.headline).monospacedDigit()
-            } else {
-                Text("No battery reading yet.").foregroundStyle(Color.detailText)
-            }
             TimelineView(.periodic(from: .now, by: 60)) { context in
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        state.fixedSize()
-                        Spacer(minLength: 0)
-                        timestamps(at: context.date).fixedSize()
+                    if !size.isAccessibilitySize {
+                        HStack(alignment: .bottom, spacing: 8) {
+                            readings.fixedSize()
+                            Spacer(minLength: 0)
+                            timestamps(at: context.date).fixedSize()
+                        }
                     }
-                    VStack(alignment: .leading, spacing: 0) { state; timestamps(at: context.date) }
+                    VStack(alignment: .leading, spacing: 0) { readings; timestamps(at: context.date) }
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-
-            Image("DriveCar")
-                .resizable().scaledToFit()
-                .frame(maxWidth: heightClass == .compact ? 240 : 360)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+            .padding(.horizontal, 6)
+            VehiclePortrait()
+                .frame(maxWidth: heightClass == .compact ? 312 : 500)
                 .frame(maxWidth: .infinity)
-                .accessibilityHidden(true)
-
+                .padding(.horizontal, heightClass == .compact ? 0 : -20)
             if charging && snapshot.state == "charging" { ChargeProgress(snapshot: snapshot) }
-            let status = snapshot.lastKnown
-            if snapshot.status != nil || status.locked != nil || status.windowsOpen != nil || snapshot.controlsCarID != nil {
-                VehicleStatusStrip(status: status, compact: true).padding(.vertical, 6)
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var readings: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if snapshot.battery != nil || snapshot.rangeKm != nil {
+                let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                                                      : AnyLayout(HStackLayout(spacing: 10))
+                layout {
+                    battery
+                    if !size.isAccessibilitySize { Divider().frame(height: 14) }
+                    range
+                }
+                .font(.subheadline.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(Color.detailText)
+            } else {
+                Text("No battery reading yet.").foregroundStyle(Color.detailText)
+            }
+            state
+        }
     }
 
     private var state: some View {
@@ -111,6 +158,7 @@ struct Dashboard: View {
             }
         }
         .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityLabel("Battery")
         .accessibilityValue(snapshot.battery.map { "\($0) percent" } ?? "Unavailable")
     }
@@ -125,6 +173,7 @@ struct Dashboard: View {
             }
         }
         .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityLabel(title)
         .accessibilityValue(quantity(distance, unit: snapshot.unit, precision: 0))
     }
@@ -200,6 +249,7 @@ struct ChargeProgress: View {
                     }
                     .frame(height: 4)
                     .environment(\.layoutDirection, .leftToRight)
+                    .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 }
                 let layout = size >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout())
@@ -212,6 +262,9 @@ struct ChargeProgress: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.vertical, 10)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel([added, limit].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityAddTraits(.isStaticText)
         }
     }
 }
