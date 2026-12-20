@@ -18,7 +18,8 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 )
 
-func TestCostBoundary(t *testing.T) {
+func accessAssertions(t *testing.T) (*oidc.IDTokenVerifier, func(string, string) string) {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -37,6 +38,11 @@ func TestCostBoundary(t *testing.T) {
 		}
 		return s
 	}
+	return verifier, token
+}
+
+func TestCostBoundary(t *testing.T) {
+	verifier, token := accessAssertions(t)
 	const mailbox = "owner@example.test"
 	owner := token("Owner@example.test", "app")
 	other := token("someone@example.test", "app")
@@ -58,7 +64,7 @@ func TestCostBoundary(t *testing.T) {
 		}
 		return true, nil
 	}}
-	h := endpoint(verifier, func(context.Context) ([]byte, error) { return []byte("{}"), nil }, editor)
+	h := endpoint(verifier, func(context.Context) ([]byte, error) { return []byte("{}"), nil }, editor, nil)
 	for _, tc := range []struct {
 		token, body, header string
 		code                int

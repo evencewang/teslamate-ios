@@ -56,7 +56,7 @@ func TestReadBoundary(t *testing.T) {
 		h := endpoint(verifier, func(ctx context.Context) ([]byte, error) {
 			called = true
 			return []byte("{}"), nil
-		}, nil)
+		}, nil, nil)
 		req := httptest.NewRequest(tc.method, tc.target, nil)
 		req.Header.Set("Cf-Access-Jwt-Assertion", tc.assertion)
 		res := httptest.NewRecorder()
@@ -70,7 +70,7 @@ func TestReadBoundary(t *testing.T) {
 	req.Header.Set("Cf-Access-Jwt-Assertion", valid)
 	endpoint(verifier, func(context.Context) ([]byte, error) {
 		return nil, errors.New("private diagnostic")
-	}, nil)(res, req)
+	}, nil, nil)(res, req)
 	if res.Code != 503 || res.Body.Len() != 0 {
 		t.Error("Database errors must remain private")
 	}

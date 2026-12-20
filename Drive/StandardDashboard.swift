@@ -89,10 +89,12 @@ enum StandardDashboard {
             vehicle.finishAt = try? Date.ISO8601FormatStyle(includingFractionalSeconds: finish.contains(".")).parse(finish)
         }
         let header = html[card.range.upperBound..<table.lowerBound]
-        let icons = header.matches(of: /<span\b[^<>]*\sclass=["']mdi\s+(mdi-lock|mdi-lock-open-variant|mdi-power-plug)["']/)
+        let icons = header.matches(of: /<span\b[^<>]*\sclass=["']mdi\s+(mdi-lock|mdi-lock-open-variant|mdi-window-open|mdi-power-plug)["']/)
             .map { $0.1 }
         let locked = icons.contains("mdi-lock")
         if locked != icons.contains("mdi-lock-open-variant") { vehicle.locked = locked }
+        // The dashboard omits the icon for both closed and unreported windows.
+        if icons.contains("mdi-window-open") { vehicle.windowsOpen = true }
         if icons.contains("mdi-power-plug") { vehicle.pluggedIn = true }
 
         guard state != "unknown" || battery != nil || range != nil || vehicle != Vehicle() else {

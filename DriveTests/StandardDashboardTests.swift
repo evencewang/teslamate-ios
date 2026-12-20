@@ -99,6 +99,17 @@ final class StandardDashboardTests: XCTestCase {
         XCTAssertEqual(try StandardDashboard.decode(Data(page.utf8)), Snapshot(unit: "km", state: "charging"))
     }
 
+    func testWindowsRequireAnExplicitIconOnTheStandardDashboard() throws {
+        let rows = "<tr><td>Status</td><td>online</td></tr>"
+        let noIcon = try StandardDashboard.decode(Data(card(rows).utf8))
+        XCTAssertNil(noIcon.lastKnown.windowsOpen)
+        XCTAssertNil(noIcon.lastKnown.locked)
+        let page = card(rows, icons: #"<span class="mdi mdi-window-open"></span>"#)
+        let open = try StandardDashboard.decode(Data(page.utf8))
+        XCTAssertEqual(open.lastKnown.windowsOpen, true)
+        XCTAssertNil(open.summary.lastKnown.windowsOpen)
+    }
+
     func testUnavailableValuesRemainMissing() throws {
         let page = card("<tr><td>Status</td><td>falling asleep for 5s</td></tr>")
         XCTAssertEqual(try StandardDashboard.decode(Data(page.utf8)), Snapshot(unit: "km", state: "falling asleep"))

@@ -44,6 +44,57 @@ final class SnapshotTests: XCTestCase {
                                                   battery: 61, rangeKm: 254.9, zone: "UTC"))
     }
 
+    func testStatusRequiresCarBindingAndUnanimousClosure() throws {
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any])
+        func decoded(_ status: [String: Any]) throws -> Snapshot {
+            object["status"] = status
+            return try Snapshot.decode(JSONSerialization.data(withJSONObject: object))
+        }
+        var signal: [String: Any] = ["state": "online", "locked": false, "windowsOpen": false,
+                                     "driverFront": false, "driverRear": false, "passengerFront": false]
+        object["vehicle"] = ["locked": true, "windowsOpen": false]
+        let noBinding = try decoded(signal)
+        XCTAssertNil(noBinding.status)
+        XCTAssertNil(noBinding.lastKnown.locked)
+        XCTAssertNil(noBinding.lastKnown.windowsOpen)
+        object["controlsCarID"] = 7
+        let partial = try decoded(signal)
+        XCTAssertEqual(partial.status?.locked, false)
+        XCTAssertNil(partial.status?.windowsOpen)
+        XCTAssertEqual(partial.lastKnown.powerState, "Asleep")
+        signal["passengerRear"] = false
+        signal["feedAt"] = Int(Date.now.timeIntervalSince1970)
+        let closed = try decoded(signal)
+        XCTAssertEqual(closed.lastKnown.powerState, "Awake")
+        XCTAssertEqual(closed.status?.windowsOpen, false)
+        XCTAssertNil(closed.summary.status)
+        signal["driverRear"] = true
+        let open = try decoded(signal)
+        XCTAssertEqual(open.status?.windowsOpen, true)
+        XCTAssertEqual(open.status?.openWindows, ["Driver rear"])
+        signal["feedAt"] = 1
+        XCTAssertEqual(try decoded(signal).lastKnown.powerState, "Asleep")
+        signal["feedAt"] = Date.now.timeIntervalSince1970 + 3600
+        XCTAssertNil(try decoded(signal).status)
+        XCTAssertNil(try decoded(["state": "other"]).status)
+        XCTAssertThrowsError(try decoded(["locked": "false"]))
+    }
+
+    func testVehicleStatesAreIndependentOfTheLockAndWindows() {
+        for (raw, label) in ["asleep": "Asleep", "offline": "Offline", "driving": "Awake", "online": "Awake",
+                             "charging": "Awake", "suspended": "Falling asleep", "falling asleep": "Falling asleep",
+                             "updating": "Updating", "unavailable": "Unknown", "unknown": "Unknown"] {
+            let status = VehicleStatus(state: raw)
+            XCTAssertEqual(status.powerState, label)
+            XCTAssertNil(status.matches("lock"))
+            XCTAssertNil(status.matches("closeWindows"))
+        }
+        XCTAssertNil(VehicleStatus(windowsOpen: false).matches("closeWindows"))
+        XCTAssertEqual(VehicleStatus(driverFront: true).matches("closeWindows"), false)
+        XCTAssertEqual(VehicleStatus(locked: false).matches("unlock"), true)
+        XCTAssertNil(VehicleStatus(locked: true).matches("trunk"))
+    }
+
     func testEmptyHistoryAndMissingReadings() throws {
         var data = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any])
         data["trips"] = []

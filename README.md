@@ -5,8 +5,8 @@ An iPhone dashboard for [TeslaMate](https://docs.teslamate.org/). See battery le
 Choose **Try demo** to explore all four tabs with synthetic data. Demo controls simulate actions locally. The car illustrations are fixed artwork. They don't indicate your car's model, paint or current door positions.
 
 <p>
-  <img src="Screenshots/Overview.png" width="23%" alt="Overview with demo battery, range and vehicle readings" />
-  <img src="Screenshots/Controls.png" width="23%" alt="Simulated controls around an overhead car view" />
+  <img src="Screenshots/Overview.png" width="23%" alt="Overview with demo battery, range and last-known lock and window readings" />
+  <img src="Screenshots/Controls.png" width="23%" alt="Last-known sleep, lock and window status above simulated controls" />
   <img src="Screenshots/Trip.png" width="23%" alt="An example route with speed and energy readings" />
   <img src="Screenshots/Cost.png" width="23%" alt="A sample charging session with a CAD price" />
 </p>
@@ -49,6 +49,14 @@ If your prices are in Canadian dollars, an administrator can [enable CAD cost ed
 
 **Save** updates only that charge’s total in TeslaMate. Grafana reads the same price on refresh. Its Charges dashboard uses the larger energy figure if a session reports less grid energy than battery energy, so the two rates may differ in that case. A changed price requires a refresh before another edit. Demo edits stay in memory until you leave the demo. [See an example charge](Screenshots/Cost.png).
 
+## Last known vehicle status
+
+With [the optional TeslaMate status feed](Server/README.md#optional-vehicle-status), **Overview** shows locks and windows. **Controls** shows whether the car was awake, asleep, falling asleep, updating or offline. Open doors and trunks are flagged separately. Standard mode uses the dashboard’s explicit lock and open-window icons. A missing window icon leaves the reading unknown.
+
+**Open** includes vented windows. TeslaMate can identify the affected windows but does not report the size of the opening. **Closed** requires the combined reading and all four individual readings to agree. An unknown value never means closed or locked.
+
+**Checked** is the last successful refresh. TeslaMate retains individual readings and the car may have changed since then. **No recent signal** means the app has no recent logger heartbeat. Refreshing checks only TeslaMate, even if the car is asleep. While Controls is open, the app checks about once a minute and briefly after a command. Command acceptance alone never changes the displayed readings.
+
 ## Optional vehicle controls
 
 The [separate command service](Commands/README.md) supports one owner and one car in Tesla’s North American Fleet API region. Before connecting Tesla, open **Overview → Controls → Set up this iPhone**. Approve the local key, then use the [trusted Mac enrollment steps](Commands/README.md#5-enroll-the-iphone). Tap **Check approval** after setup. Choose **Connect Tesla** and authorize the app. For **Pair virtual key**, verify the car and domain in the Tesla app before accepting.
@@ -85,7 +93,7 @@ When you open a drive or the vehicle location map, OpenFreeMap receives tile req
 
 ## Privacy
 
-The sign-in window uses a temporary browser session. The device-only Keychain holds the connection settings, expiring Access session and a small summary for offline use. Trip and charging history, trends and detailed vehicle readings stay in memory. **Settings → Disconnect** clears the saved connection, session and summary on this iPhone.
+The sign-in window uses a temporary browser session. The device-only Keychain holds the connection settings, expiring Access session and a small summary for offline use. Trip and charging history, trends and detailed vehicle readings, including lock and window status, stay in memory. **Settings → Disconnect** clears the saved connection, session and summary on this iPhone.
 
 TeslaMate’s dashboard HTML can include a VIN and precise location. The app ignores the VIN and reads the location only when you open the map. The history snapshot excludes both fields. Neither data source needs Tesla credentials, database passwords or service tokens on the phone.
 

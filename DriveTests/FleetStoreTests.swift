@@ -94,6 +94,67 @@ final class FleetStoreTests: XCTestCase {
         return store
     }
 
+    @MainActor func testStatusRefreshIsReadOnlyAndBoundToCurrentVehicle() async throws {
+        try vault.save(Connection(host: "cars.example.org", source: .history, token: "test", expires: .distantFuture))
+        var attempts = 0
+        let store = DriveStore(vault: vault) { reader, token in
+            attempts += 1
+            let request = try reader.request(token: token)
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/mobile/v1/snapshot")
+            if attempts == 3 { throw ReadFailure.offline }
+            if attempts == 5 { throw ReadFailure.signIn }
+            return Snapshot(unit: "km", state: "asleep", controlsCarID: attempts < 4 ? 7 : 8,
+                            status: VehicleStatus(locked: attempts == 1))
+        }
+        await store.refresh()
+        let first = try XCTUnwrap(store.fleet)
+        XCTAssertTrue(store.controlsReading(for: first)?.lastKnown.locked == true)
+        await store.refreshControls(for: first)
+        XCTAssertEqual(store.controlsReading(for: first)?.lastKnown.locked, false)
+        XCTAssertNil(try vault.load()?.summary?.status)
+        let checked = store.checkedAt
+        await store.refreshControls(for: first)
+        XCTAssertNotNil(store.message)
+        XCTAssertEqual(store.checkedAt, checked)
+        await store.refreshControls(for: first)
+        XCTAssertNil(store.controlsReading(for: first))
+        await store.refreshControls(for: first)
+        XCTAssertEqual(attempts, 4)
+        let second = try XCTUnwrap(store.fleet)
+        await store.refreshControls(for: second)
+        XCTAssertTrue(store.needsSignIn)
+        XCTAssertNil(store.controlsReading(for: second))
+        XCTAssertNil(store.reading?.status)
+        XCTAssertEqual(attempts, 5)
+    }
+
+    @MainActor func testAcceptedCommandDoesNotInventAChange() async throws {
+        try vault.save(Connection(host: "cars.example.org", source: .history, token: "test", expires: .distantFuture))
+        let store = DriveStore(vault: vault) { _, _ in
+            Snapshot(unit: "km", state: "online", controlsCarID: 7, status: VehicleStatus(locked: true))
+        }
+        await store.refresh()
+        let server = Fixture()
+        let fleet = server.client(store)
+        await fleet.loadStatus()
+        await fleet.send("unlock")
+        XCTAssertEqual(store.reading?.lastKnown.locked, true)
+        let sent = try XCTUnwrap(fleet.sentAt)
+        await fleet.loadStatus()
+        XCTAssertEqual(fleet.sentAt, sent)
+        XCTAssertTrue(fleet.awaitingStatus)
+        XCTAssertTrue(fleet.message?.contains("Waiting") == true)
+        fleet.observe(VehicleStatus(locked: false, feedAt: sent.addingTimeInterval(-1)))
+        XCTAssertTrue(fleet.message?.contains("Waiting") == true)
+        fleet.observe(VehicleStatus(locked: true, feedAt: sent.addingTimeInterval(1)))
+        XCTAssertTrue(fleet.message?.contains("Waiting") == true)
+        fleet.observe(VehicleStatus(locked: false, feedAt: sent.addingTimeInterval(1)))
+        XCTAssertNil(fleet.message)
+        XCTAssertFalse(fleet.awaitingStatus)
+        XCTAssertEqual(server.operations, ["status", "challenge", "command", "status"])
+    }
+
     func testLoginAndCallbackValidateEveryTarget() throws {
         func start(_ url: String) throws -> (URL, String) {
             try FleetOAuth.authorize(FleetReply(linked: false, domain: "keys.example.org", url: url))

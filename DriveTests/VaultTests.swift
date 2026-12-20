@@ -105,6 +105,28 @@ final class VaultTests: XCTestCase {
         XCTAssertNil(store.reading?.charges?[1].cost)
     }
 
+    @MainActor func testCostSignInLossDiscardsPrivateReadingsWithoutSending() async throws {
+        let vault = Vault(account: UUID().uuidString)
+        defer { try? vault.delete() }
+        try vault.save(Connection(host: "cars.example.org", source: .history))
+        let store = DriveStore(vault: vault) { _, token in
+            XCTAssertNil(token)
+            var sample = Snapshot.demo()
+            sample.editCosts = true
+            return sample
+        }
+        await store.refresh()
+        XCTAssertNotNil(store.reading?.status)
+        let charge = try XCTUnwrap(store.reading?.charges?.first)
+        do { try await store.saveCost(charge, cents: 100); XCTFail("Missing sign-in") }
+        catch { XCTAssertEqual(error as? CostFailure, .signIn) }
+        XCTAssertTrue(store.needsSignIn)
+        XCTAssertNil(store.reading?.status)
+        XCTAssertNil(store.reading?.charges)
+        XCTAssertNil(store.fleet)
+        XCTAssertNil(try vault.load()?.token)
+    }
+
     @MainActor func testSourceSwitchRecoversFromAnExpiredIdentity() async throws {
         let vault = Vault(account: UUID().uuidString)
         defer { try? vault.delete() }

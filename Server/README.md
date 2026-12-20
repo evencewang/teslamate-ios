@@ -4,6 +4,8 @@ Atrium Drive’s Standard mode works without this service. The add-on supplies v
 
 **Read-only by default.** The service accepts `GET /mobile/v1/snapshot` with no query or body. It reads one PostgreSQL view and never contacts Tesla. The response excludes VINs, vehicle names, coordinates and addresses. Session IDs, times, costs and distances still reveal activity. Restrict access and keep request and response bodies out of logs.
 
+[Optional vehicle status](#optional-vehicle-status) adds owner-only lock, window and other last-known readings from TeslaMate’s private MQTT broker. It makes no Fleet requests.
+
 [Optional CAD cost editing](#optional-cad-cost-editing) lets one approved Cloudflare Access user set the total for a completed charge. Grafana reads the same TeslaMate field. The reader stays read-only.
 
 [Optional vehicle controls](../Commands/README.md) run in a separate service with no database connection. They require owner authorization and virtual key pairing on iPhone. History and CAD cost editing work independently of controls and need no Fleet API setup.
@@ -20,6 +22,7 @@ Any client authenticated to the same Access application can read the JSON snapsh
 | `powerKW`, `addedKWh` | Charging power and energy added in the active session, when available |
 | `unit`, `zone` | Preferred distance display unit (`km` or `mi`) and server time zone. Distances in JSON are always kilometers. |
 | `controlsCarID` | Numeric TeslaMate car ID when the reader’s controls setting matches the sole enabled car. Otherwise `null` or absent. This advertises controls to the app and grants no permissions. |
+| `status` | Optional owner-only projection for the same car. Contains state, locks, aggregate and individual window flags, door and trunk flags, cabin climate, plug connection and optional logger heartbeat. Missing fields are unknown. |
 | `vehicle` | Last full sample time (`sampledAt`), odometer, estimated range, temperatures, speed while driving and four tire pressures, where available. Values use km, km/h, °C and bar. `temperatureUnit` and `pressureUnit` specify display preferences. |
 | `odometer` | First and latest valid readings (`firstAt`, `firstKm`, `latestAt`, `latestKm`), measured trip distance (`loggedKm`), trips missing a distance (`missingTrips`) and the subset that could be estimated (`estimatedTrips`, `estimatedKm`). Includes streaming readings. |
 | `week[]` | Seven local days ending today, oldest first. Each `day` starts at local midnight. `km` and `kWh` count completed sessions by end date. |
@@ -28,7 +31,7 @@ Any client authenticated to the same Access application can read the JSON snapsh
 | `trips[]`, `charges[]` | Up to 12 of each, newest first by start time. Both include `id`, `start`, exact duration in `seconds`, rounded `minutes` and average outside temperature when available. Trips include measured `km` or optional `estimatedKm`, estimated energy, top speed, ascent and descent. Charges include battery percentages, energy added, estimated grid energy and cost. |
 | `earlierTrips[]`, `earlierCharges[]` | Up to 28 older entries of each kind. Append these to the corresponding first 12. The view omits both extensions if needed to fit the 32 KiB response limit. Older clients can keep using just the first 12. |
 
-Timestamps are Unix seconds and may include fractions. Days and months use local completion dates. Aggregates cover all qualifying activity, even when the detail lists are shorter. Missing measurements are `null`. Zero distance or energy can mean no recorded activity. The service cannot tell whether the car was plugged in between charging sessions.
+Timestamps are Unix seconds and may include fractions. Days and months use local completion dates. Aggregates cover all qualifying activity, even when the detail lists are shorter. Missing measurements are `null`. Zero distance or energy can mean no recorded activity. The optional plug signal covers only the last reported connection and cannot reconstruct time plugged in between charging sessions.
 
 - **Vehicle readings** can predate the battery reading. Use `vehicle.sampledAt` for pressures and other vehicle details, and `recordedAt` for the battery.
 - **Odometer gap** is `latestKm - firstKm - loggedKm`. Only completed trips entirely between the two readings count toward `loggedKm`. For missing distances the view linearly interpolates the odometer at each trip endpoint between known readings. It skips resets, conflicting readings and unbounded intervals. Estimates remain separate from measured totals and never change the trip records.
@@ -171,6 +174,31 @@ Expect a redirect to Access or a denial (401 or 403). Remove the route immediate
 
 In Atrium Drive, select **History add-on**, connect to the HTTPS hostname and sign in. Confirm that **Trends** offers **12 months** for distance. A 503 can mean zero or multiple enabled cars, a database connection failure or a query timeout. Avoid sharing cookies, session codes, screenshots or raw JSON while troubleshooting.
 
+## Optional vehicle status
+
+This opt-in uses the [TeslaMate MQTT topics](https://docs.teslamate.org/docs/integrations/mqtt/) for the [single car already bound to the reader](../Commands/README.md#3-bind-one-owner-and-car). It requires the matching `controlsCarID` in the snapshot. No changes to database grants, Fleet scopes, tunnel routes or command credentials are needed.
+
+Use this example only with the default unnamespaced TeslaMate topics, a private internal Docker network, and a broker named `mosquitto` with no published ports. The stock private broker can allow anonymous clients. The script only subscribes to exact topics for the selected ID. It cannot enforce permissions at the broker. If using broker ACLs, permit only those subscriptions and deny publishing. Do not weaken existing broker authentication to use this example.
+
+The subscriber has no database, edge or command network access. It writes one small projection to a private memory-backed volume. The reader mounts that volume read-only and stays off MQTT. The subscriber image is pinned. Keep the script readable by UID 65532. Keep all runtime settings in your private `.env` (mode `0600`).
+
+From `Server`, set `STATUS_CAR_ID` to the same positive numeric TeslaMate ID as the bound car, `CF_STATUS_EMAIL_SHA256` to the approved Access email digest using the [hidden prompt method](#authorize-one-account) with the status variable name, and `MQTT_NETWORK` if the network differs from `teslamate_mqtt`. The cost writer is optional. Keep its file in the command only if already enabled.
+
+```bash
+chmod 0444 status.sh
+files=(-f compose.yaml)
+# If CAD editing is already enabled, also run the next line before adding status.
+# files+=(-f compose.cost.yaml)
+files+=(-f compose.status.yaml)
+docker compose -p atrium-drive "${files[@]}" config --quiet
+docker compose -p atrium-drive "${files[@]}" up -d --build drive-status drive
+docker compose -p atrium-drive "${files[@]}" ps
+```
+
+Keep the same file list for later updates. In History mode, verify that **Locks** or **Windows** shows a reported value on the owner’s phone once TeslaMate has readings. The **Last known** label alone also appears when both values are unknown. A wrong ID, unavailable file, different Access identity or oversized response leaves status out. Never log the response. The subscriber uses retained values, so the car may have changed since a reading. `feedAt` is the last observed non-retained healthy logger signal, throttled to 15 seconds and omitted after ten minutes. It does not date any individual vehicle reading.
+
+To disable status or change vehicles, run `docker compose -p atrium-drive "${files[@]}" rm -sf drive-status` with the same file list. Recreate `drive` without `compose.status.yaml`, retaining the cost file if used. Remove the status variables before reconfiguring the owner or car.
+
 ## Optional CAD cost editing
 
 Skip this section for read-only history. Enable it only if your TeslaMate prices are in CAD. Saving changes `charging_processes.cost` for one completed session of the sole enabled car. Grafana picks up that total on refresh. The app calculates CAD/kWh from positive grid energy, falling back to battery energy. It saves only the total.
@@ -240,7 +268,7 @@ A 204 confirms the save. A 409 means the session or previous price no longer mat
 
 ## Local tests
 
-Run `go test ./...` for the HTTP and identity checks. With PostgreSQL server tools on your path, `sh test-postgres.sh` creates a temporary cluster using a private Unix socket, exercises the view, grants and cost updates on fictional records, and removes the cluster. Run it as a non-root user. Never run `test.sql` or `test-cost.sql` against TeslaMate.
+Run `go test ./...` for the HTTP, identity and status checks. Run `sh test-status.sh` for synthetic MQTT messages without a broker. With PostgreSQL server tools on your path, `sh test-postgres.sh` creates a temporary cluster using a private Unix socket, exercises the view, grants and cost updates on fictional records, and removes the cluster. Run it as a non-root user. Never run `test.sql` or `test-cost.sql` against TeslaMate.
 
 ## Upgrades and restores
 

@@ -5,7 +5,7 @@ For one owner, one enabled TeslaMate car and Tesla’s North American Fleet API.
 - **`car.example.org`** stays behind Cloudflare Access. The app sends control requests here. The separate command container has no database connection or published port.
 - **`controls.example.org`** is a dedicated public HTTPS domain for the virtual key and sign-in callback. It has no route to the command container.
 - **One trusted iPhone** approves account changes and vehicle actions. Cloudflare Access identifies the owner at the edge. The server also requires a fresh signature from the enrolled phone. A dashboard session alone cannot enroll a key or authorize an action.
-- All readings come from TeslaMate. Opening Controls checks local authorization only. There are no Fleet GETs, wake requests, background jobs or automatic retries.
+- All readings come from TeslaMate. Opening Controls checks local authorization and refreshes the protected TeslaMate snapshot. The [optional status feed](../Server/README.md#optional-vehicle-status) is independent of the command service. There are no Fleet GETs, wake requests, background Fleet jobs or automatic command retries.
 
 Replace both example hosts throughout. Keep request bodies, callback queries, headers, secrets and state out of logs, shell history, source control and shared backups.
 
@@ -234,7 +234,7 @@ The server allows up to 25 seconds per request, including up to 10 seconds for v
 
 **Disconnect Tesla** clears this server’s tokens. For full revocation, also revoke the application in your Tesla account and remove the virtual key under **Locks** in the vehicle. If sign-in expires, disconnect and reconnect. TeslaMate stays connected.
 
-**Disconnect Tesla before changing phones, the pinned key, the enabled car, configured ID or VIN, Access identity, protected hostname, Tesla client ID or redirect URI.** Keep the original configuration until disconnection succeeds. To retire controls, remove the controls route and disable the opt-in.
+**Disconnect Tesla before changing phones, the pinned key, the enabled car, configured ID or VIN, Access identity, protected hostname, Tesla client ID or redirect URI.** Keep the original configuration until disconnection succeeds. To retire controls, [stop the optional status subscriber](../Server/README.md#optional-vehicle-status) if enabled, remove the controls route and disable the opt-in.
 
 ```bash
 docker compose -p atrium-drive-commands stop drive-commands

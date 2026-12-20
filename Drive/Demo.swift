@@ -41,7 +41,7 @@ extension Snapshot {
                        kWh: charges.filter { completed($0.start, $0.minutes) }.compactMap(\.kWh).reduce(0, +))
         }
         let vehicle = Vehicle(odometerKm: 32682, estimatedRangeKm: 295, insideC: 21.5, outsideC: 13.6,
-                              temperatureUnit: "C", chargeLimit: 80, locked: true, pluggedIn: true,
+                              temperatureUnit: "C", chargeLimit: 80, pluggedIn: true,
                               version: "2026.32.4", finishAt: now.addingTimeInterval(2100),
                               sampledAt: now.addingTimeInterval(-150), pressureUnit: "psi",
                               frontLeftBar: 2.84, frontRightBar: 2.88, rearLeftBar: 2.86, rearRightBar: 2.83)
@@ -65,7 +65,11 @@ extension Snapshot {
         return Snapshot(unit: "km", state: "charging", recordedAt: now.addingTimeInterval(-120),
                         battery: 74, rangeKm: 326, powerKW: 7.2, addedKWh: 12.8,
                         week: week, trips: trips, charges: charges, zone: "UTC",
-                        vehicle: vehicle, months: months, totals: totals, odometer: odometer)
+                        vehicle: vehicle, months: months, totals: totals, odometer: odometer,
+                        status: VehicleStatus(state: "charging", locked: true, windowsOpen: false,
+                                              driverFront: false, driverRear: false, passengerFront: false, passengerRear: false,
+                                              doorsOpen: false, frunkOpen: false, trunkOpen: false,
+                                              climateOn: false, pluggedIn: true, feedAt: now))
     }
 }
 

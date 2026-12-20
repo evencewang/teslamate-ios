@@ -141,6 +141,10 @@ struct RootView: View {
     @ViewBuilder private func content(_ page: SectionID, _ snapshot: Snapshot, _ checked: Date) -> some View {
         if page == .overview {
             Dashboard(snapshot: snapshot, checkedAt: checked)
+            if store.fleet?.awaitingStatus == true {
+                Label("Waiting for TeslaMate", systemImage: "clock")
+                    .font(.footnote).foregroundStyle(Color.detailText).frame(maxWidth: .infinity)
+            }
             quickActions(snapshot)
             if store.source == .standard && !store.isDemo {
                 enableHistory

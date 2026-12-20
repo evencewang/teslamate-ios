@@ -42,15 +42,19 @@ struct Dashboard: View {
                 .frame(maxWidth: 440)
                 .accessibilityHidden(true)
             chargingDetails
+            let status = snapshot.lastKnown
+            if snapshot.status != nil || status.locked != nil || status.windowsOpen != nil || snapshot.controlsCarID != nil {
+                VehicleStatusStrip(status: status, compact: true)
+            }
         }
         .frame(maxWidth: .infinity)
     }
 
     private var state: some View {
-        let (title, symbol) = switch snapshot.state {
+        let (title, symbol) = switch snapshot.lastKnown.state {
         case "asleep": ("Asleep", "moon.fill")
-        case "falling asleep": ("Falling asleep", "moon")
-        case "online": ("Online", "car.fill")
+        case "suspended", "falling asleep": ("Falling asleep", "moon")
+        case "online": ("Awake", "car.fill")
         case "offline": ("Vehicle offline", "wifi.slash")
         case "driving": ("Driving", "road.lanes")
         case "charging": ("Charging", "bolt.fill")
@@ -66,7 +70,7 @@ struct Dashboard: View {
     }
 
     @ViewBuilder private var chargingDetails: some View {
-        if snapshot.state == "charging" {
+        if snapshot.state == "charging", snapshot.lastKnown.state == "charging" {
             let power = snapshot.powerKW.map { quantity($0, unit: "kW") }
             let added = snapshot.addedKWh.map { "+" + quantity($0, unit: "kWh") }
             if power != nil || added != nil {
@@ -394,7 +398,6 @@ struct VehicleDetails: View {
             ("Charge limit", vehicle.chargeLimit.map { "\($0)%" }),
             ("Expected finish", vehicle.finishAt?.formatted(finish)),
             ("Charge cable", vehicle.pluggedIn.map { $0 ? "Connected" : "Disconnected" }),
-            ("Doors", vehicle.locked.map { $0 ? "Locked" : "Unlocked" }),
             ("Odometer", snapshot.odometer == nil ? snapshot.distance(vehicle.odometerKm).map { quantity($0, unit: snapshot.unit, precision: 0) } : nil),
             ("Software", vehicle.version)
         ]

@@ -21,6 +21,16 @@ struct Snapshot: Codable, Equatable, Sendable {
     var odometer: Odometer?
     var editCosts: Bool?
     var controlsCarID: Int?
+    var status: VehicleStatus?
+
+    var lastKnown: VehicleStatus {
+        var result = status ?? VehicleStatus(locked: vehicle?.locked, windowsOpen: vehicle?.windowsOpen,
+                                             pluggedIn: vehicle?.pluggedIn)
+        // A retained state can outlast the broker connection. Prefer a known SQL state if the feed is quiet.
+        let recent = result.feedAt.map { (-60...600).contains(-$0.timeIntervalSinceNow) } ?? false
+        if result.state == nil || (!recent && state != "unknown") { result.state = state }
+        return result
+    }
 
     var timeZone: TimeZone { zone.flatMap(TimeZone.init(identifier:)) ?? .current }
 
@@ -37,6 +47,7 @@ struct Snapshot: Codable, Equatable, Sendable {
         result.odometer = nil
         result.editCosts = nil
         result.controlsCarID = nil
+        result.status = nil
         return result
     }
 
@@ -70,6 +81,13 @@ struct Snapshot: Codable, Equatable, Sendable {
               (trips + olderTrips).allSatisfy(\.valid),
               (charges + olderCharges).allSatisfy(\.valid)
         else { throw CocoaError(.coderReadCorrupt) }
+        // Standard-only icons cannot substitute for a car-bound history reading.
+        snapshot.vehicle?.locked = nil
+        snapshot.vehicle?.windowsOpen = nil
+        if snapshot.controlsCarID == nil || snapshot.status?.valid == false { snapshot.status = nil }
+        if let status = snapshot.status {
+            snapshot.status?.windowsOpen = status.windowReading
+        }
         snapshot.trips = trips + olderTrips
         snapshot.charges = charges + olderCharges
         snapshot.earlierTrips = nil
@@ -88,6 +106,61 @@ private extension Optional where Wrapped == Double {
     var validCost: Bool { (-100_000_000...100_000_000).contains(self ?? 0) }
 }
 
+struct VehicleStatus: Codable, Equatable, Sendable {
+    var state: String?
+    var locked: Bool?
+    var windowsOpen: Bool?
+    var driverFront: Bool?
+    var driverRear: Bool?
+    var passengerFront: Bool?
+    var passengerRear: Bool?
+    var doorsOpen: Bool?
+    var frunkOpen: Bool?
+    var trunkOpen: Bool?
+    var climateOn: Bool?
+    var pluggedIn: Bool?
+    var feedAt: Date?
+
+    fileprivate var valid: Bool {
+        feedAt?.validEvent != false &&
+        ["online", "asleep", "offline", "driving", "charging", "suspended", "updating", "unavailable"].contains(state ?? "unavailable")
+    }
+
+    // A positive reading wins while the independent window topics catch up.
+    var windowReading: Bool? {
+        let signals = [windowsOpen, driverFront, driverRear, passengerFront, passengerRear]
+        if signals.contains(true) { return true }
+        return signals.allSatisfy { $0 == false } ? false : nil
+    }
+
+    func matches(_ action: String) -> Bool? {
+        switch action {
+        case "lock", "unlock": locked.map { $0 == (action == "lock") }
+        case "ventWindows", "closeWindows": windowReading.map { $0 == (action == "ventWindows") }
+        case "climateOn", "climateOff": climateOn.map { $0 == (action == "climateOn") }
+        case "frunk": frunkOpen
+        default: nil
+        }
+    }
+
+    var openWindows: [String] {
+        [(driverFront, "Driver front"), (driverRear, "Driver rear"),
+         (passengerFront, "Passenger front"), (passengerRear, "Passenger rear")]
+            .compactMap { $0.0 == true ? $0.1 : nil }
+    }
+
+    var powerState: String {
+        switch state {
+        case "online", "charging", "driving": "Awake"
+        case "asleep": "Asleep"
+        case "suspended", "falling asleep": "Falling asleep"
+        case "offline": "Offline"
+        case "updating": "Updating"
+        default: "Unknown"
+        }
+    }
+}
+
 struct Vehicle: Codable, Equatable, Sendable {
     var odometerKm: Double?
     var estimatedRangeKm: Double?
@@ -96,6 +169,7 @@ struct Vehicle: Codable, Equatable, Sendable {
     var temperatureUnit: String?
     var chargeLimit: Int?
     var locked: Bool?
+    var windowsOpen: Bool?
     var pluggedIn: Bool?
     var speedKmH: Double?
     var version: String?

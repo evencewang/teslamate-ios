@@ -201,6 +201,41 @@ import XCTest
         XCTAssertTrue((app.otherElements["Front tires · L / R"].value as? String)?.contains("psi") == true)
     }
 
+    func testLargeVehicleStatusStacksAndStaysSeparateFromCommands() throws {
+        launch("open", size: "UICTContentSizeCategoryAccessibilityXXXL")
+        let entry = app.buttons["vehicle-controls"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 8))
+        if !entry.isHittable { app.swipeUp() }
+        entry.tap()
+        XCTAssertTrue(app.navigationBars["Controls"].waitForExistence(timeout: 5))
+        let locks = app.otherElements["status-locks"]
+        let windows = app.otherElements["status-windows"]
+        XCTAssertEqual(locks.value as? String, "Unlocked")
+        XCTAssertGreaterThan(locks.frame.minY, app.otherElements["status-vehicle"].frame.maxY)
+        XCTAssertGreaterThan(windows.frame.minY, locks.frame.maxY)
+        XCTAssertLessThanOrEqual(windows.frame.maxX, app.frame.maxX)
+        try app.performAccessibilityAudit(for: [.textClipped, .sufficientElementDescription, .trait])
+    }
+
+    func testOpenAndUnreportedVehicleStatus() throws {
+        for example in ["open", "unreported"] {
+            launch(example)
+            let entry = app.buttons["vehicle-controls"]
+            XCTAssertTrue(entry.waitForExistence(timeout: 8))
+            let open = example == "open"
+            XCTAssertEqual(app.otherElements["status-locks"].value as? String, open ? "Unlocked" : "Unknown")
+            entry.tap()
+            XCTAssertTrue(app.navigationBars["Controls"].waitForExistence(timeout: 5))
+            let status = app.otherElements["status-vehicle"]
+            XCTAssertEqual(status.value as? String, open ? "Awake" : "Offline")
+            XCTAssertLessThan(status.frame.maxY, app.buttons["fleet-lock"].frame.minY)
+            XCTAssertEqual(app.otherElements["status-windows"].value as? String, open ? "Open" : "Unknown")
+            XCTAssertEqual(app.staticTexts["Open or vented · Driver front, Passenger rear"].exists, open)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+            try app.performAccessibilityAudit(for: [.hitRegion, .textClipped, .sufficientElementDescription, .trait])
+        }
+    }
+
     func testVehicleControlsAreExplicitAndSimulatedInDemo() throws {
         launch("trips")
         let entry = app.buttons["vehicle-controls"]
@@ -208,6 +243,9 @@ import XCTest
         entry.tap()
         XCTAssertTrue(app.navigationBars["Controls"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Demo only'")).firstMatch.exists)
+        XCTAssertEqual(app.otherElements["status-vehicle"].value as? String, "Awake")
+        XCTAssertEqual(app.otherElements["status-locks"].value as? String, "Locked")
+        XCTAssertEqual(app.otherElements["status-windows"].value as? String, "Closed")
         XCTAssertFalse(app.buttons["fleet-connect"].exists)
         XCTAssertLessThan(app.buttons["fleet-frunk"].frame.midY, app.buttons["fleet-trunk"].frame.midY)
         XCTAssertTrue(app.buttons["fleet-lock"].isHittable)
@@ -224,7 +262,7 @@ import XCTest
         entry.tap()
         XCTAssertTrue(app.staticTexts["Simulated. No command sent."].waitForExistence(timeout: 4))
         let limit = app.buttons["fleet-chargeLimit"]
-        if !limit.isHittable { app.swipeUp() }
+        if limit.frame.maxY >= app.staticTexts["Simulated. No command sent."].frame.minY || !limit.isHittable { app.swipeUp() }
         XCTAssertTrue(limit.isHittable)
         limit.tap()
         XCTAssertTrue(app.alerts["Set charge limit to 80%?"].waitForExistence(timeout: 3))

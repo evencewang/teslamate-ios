@@ -3,7 +3,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log"
@@ -18,10 +20,20 @@ import (
 )
 
 const path = "/mobile/v1/snapshot"
+const maxSnapshot = 32768
 
 type readSnapshot func(context.Context) ([]byte, error)
 
-func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEditor) http.HandlerFunc {
+func appIdentity(token *oidc.IDToken) string {
+	var claims struct{ Type, Email string }
+	if token.Claims(&claims) != nil || claims.Type != "app" || claims.Email == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(strings.ToLower(claims.Email)))
+	return hex.EncodeToString(sum[:])
+}
+
+func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEditor, status *statusReader) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -48,7 +60,8 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		canEdit := editor.allowed(token)
+		identity := appIdentity(token)
+		canEdit := editor != nil && identity != "" && identity == editor.emailDigest
 		if patch {
 			if !canEdit {
 				w.WriteHeader(http.StatusForbidden)
@@ -58,9 +71,12 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 			return
 		}
 		result, err := read(ctx)
-		if err != nil || len(result) > 32768 || !json.Valid(result) {
+		if err != nil || len(result) > maxSnapshot || !json.Valid(result) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
+		}
+		if status != nil && identity != "" && identity == status.emailDigest {
+			result = status.attach(result, time.Now().Unix())
 		}
 		if canEdit {
 			w.Header().Set("X-Drive-Cost", "CAD")
@@ -103,7 +119,7 @@ func main() {
 		return payload, err
 	}
 	server := http.Server{
-		Addr: ":8080", Handler: endpoint(verifier, read, configuredEditor()), ErrorLog: log.New(io.Discard, "", 0),
+		Addr: ":8080", Handler: endpoint(verifier, read, configuredEditor(), configuredStatus()), ErrorLog: log.New(io.Discard, "", 0),
 		ReadTimeout: 5 * time.Second, WriteTimeout: 12 * time.Second, IdleTimeout: 30 * time.Second,
 		MaxHeaderBytes: 32768,
 	}

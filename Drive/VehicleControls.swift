@@ -59,9 +59,89 @@ enum TeslaSignIn {
     }
 }
 
+struct VehicleStatusStrip: View {
+    let status: VehicleStatus
+    let compact: Bool
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.colorScheme) private var scheme
+
+    private var stacked: Bool { size >= .xxLarge }
+    private var warning: Color { scheme == .dark ? .orange : Color(red: 0.60, green: 0.26, blue: 0.02) }
+
+    var body: some View {
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                             : AnyLayout(HStackLayout(alignment: .center, spacing: compact ? 14 : 6))
+        VStack(spacing: 7) {
+            layout {
+                if compact {
+                    Text("Last known").font(.caption).foregroundStyle(Color.detailText)
+                } else {
+                    item("Vehicle", status.powerState, powerIcon)
+                }
+                item("Locks", status.locked.map { $0 ? "Locked" : "Unlocked" } ?? "Unknown",
+                     status.locked == nil ? "questionmark.circle" : status.locked == true ? "lock.fill" : "lock.open.fill",
+                     alert: status.locked == false)
+                item("Windows", status.windowsOpen.map { $0 ? "Open" : "Closed" } ?? "Unknown",
+                     status.windowsOpen == nil ? "questionmark.circle" : status.windowsOpen == true ? "window.vertical.open" : "window.vertical.closed",
+                     alert: status.windowsOpen == true)
+            }
+            if !compact, status.windowsOpen == true {
+                let names = status.openWindows.joined(separator: ", ")
+                Text(names.isEmpty ? "Open includes vented windows" : "Open or vented · \(names)")
+                    .font(.footnote.weight(.medium)).foregroundStyle(warning)
+            }
+            let open = [status.doorsOpen == true ? "Door open" : nil,
+                        status.frunkOpen == true ? "Frunk open" : nil,
+                        status.trunkOpen == true ? "Trunk open" : nil].compactMap { $0 }
+            if !open.isEmpty {
+                Label(open.joined(separator: " · "), systemImage: "exclamationmark.triangle")
+                    .font(.footnote.weight(.medium)).foregroundStyle(warning)
+            }
+        }
+        .multilineTextAlignment(stacked ? .leading : .center)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: stacked ? .leading : .center)
+        .privacySensitive()
+    }
+
+    private var powerIcon: String {
+        switch status.state {
+        case "asleep", "suspended", "falling asleep": "moon.fill"
+        case "offline": "wifi.slash"
+        case "online", "driving", "charging": "car.fill"
+        case "updating": "arrow.down.circle"
+        default: "questionmark.circle"
+        }
+    }
+
+    private func item(_ title: String, _ value: String, _ icon: String, alert: Bool = false) -> some View {
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+            : stacked || compact ? AnyLayout(HStackLayout(spacing: 5)) : AnyLayout(VStackLayout(spacing: 5))
+        return layout {
+            if compact && !stacked {
+                Image(systemName: icon).foregroundStyle(alert ? warning : Color.detailText)
+            } else {
+                Label(title, systemImage: icon).font(.caption).foregroundStyle(Color.detailText)
+                if stacked && !size.isAccessibilitySize { Spacer(minLength: 4) }
+            }
+            Text(compact && !stacked && (title == "Windows" || value == "Unknown")
+                 ? "\(title) \(value.lowercased())" : value)
+                .font(compact ? .footnote.weight(.medium) : .headline)
+                .foregroundStyle(alert ? warning : value == "Unknown" ? Color.detailText : Color.primary)
+        }
+        .frame(maxWidth: compact && !stacked ? nil : .infinity, alignment: stacked ? .leading : .center)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
+        .accessibilityIdentifier("status-" + title.lowercased())
+    }
+}
+
 private struct ControlsPage: View {
     let snapshot: Snapshot
     let fleet: FleetStore
+    @Environment(DriveStore.self) private var store
+    @Environment(\.scenePhase) private var phase
     @Environment(\.webAuthenticationSession) private var browser
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var size
@@ -70,9 +150,10 @@ private struct ControlsPage: View {
     @State private var review: Review?
     @State private var pending: Task<Void, Never>?
     private var submitting: Bool { pending != nil }
+    private var reading: Snapshot? { store.controlsReading(for: fleet) }
 
     private func begin(_ operation: @escaping @MainActor () async -> Void) {
-        guard pending == nil, !fleet.busy, !fleet.unconfirmed else { return }
+        guard pending == nil, !fleet.busy, !fleet.unconfirmed, reading != nil else { return }
         pending = Task {
             defer { pending = nil }
             guard !Task.isCancelled else { return }
@@ -107,51 +188,98 @@ private struct ControlsPage: View {
     var body: some View {
         TimelineView(.explicit([Date.now, fleet.retryAt ?? .distantFuture].sorted())) { clock in
             let waiting = fleet.retryAt.map { $0 > clock.date } ?? false
-            ScrollView {
-                VStack(spacing: 16) {
-                    if !fleet.isDemo && !fleet.deviceReady {
-                        phoneSetup
-                    } else if fleet.linked {
-                        if fleet.isDemo {
-                            Text("Demo only").font(.subheadline.weight(.medium))
-                                .foregroundStyle(Color.detailText)
-                        }
-                        if fleet.requiresPairing { pairKey }
-                        controls.disabled(waiting)
-                        if !fleet.isDemo {
-                            if !fleet.requiresPairing { pairKey }
-                            Button("Disconnect Tesla", role: .destructive) {
-                                review = Review(action: "disconnect", title: "Disconnect Tesla", value: 0)
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        if let reading {
+                            VStack(spacing: 8) {
+                                VehicleStatusStrip(status: reading.lastKnown, compact: false)
+                                TimelineView(.periodic(from: .now, by: 30)) { context in
+                                    Text(statusNote(at: context.date))
+                                        .font(.footnote).foregroundStyle(Color.detailText)
+                                        .multilineTextAlignment(.center)
+                                }
                             }
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("fleet-disconnect")
+                            .padding(.vertical, 8)
                         }
-                    } else {
-                        car.frame(height: 290).padding(.vertical, 16)
-                        Button("Connect Tesla", systemImage: "link") {
-                            let session = browser
-                            begin {
-                                await fleet.connect { try await TeslaSignIn.open($0, in: session) }
+                        if reading == nil {
+                            ContentUnavailableView("Status unavailable", systemImage: "car",
+                                                   description: Text("Return to Overview and refresh this vehicle."))
+                        } else if !fleet.isDemo && !fleet.deviceReady {
+                            phoneSetup
+                        } else if fleet.linked {
+                            if fleet.requiresPairing { pairKey }
+                            controls.disabled(waiting)
+                            if !fleet.isDemo {
+                                if !fleet.requiresPairing { pairKey }
+                                Button("Disconnect Tesla", role: .destructive) {
+                                    review = Review(action: "disconnect", title: "Disconnect Tesla", value: 0)
+                                }
+                                .frame(minHeight: 44)
+                                .accessibilityIdentifier("fleet-disconnect")
                             }
+                        } else {
+                            car.frame(height: 290).padding(.vertical, 16)
+                            Button("Connect Tesla", systemImage: "link") {
+                                let session = browser
+                                begin {
+                                    await fleet.connect { try await TeslaSignIn.open($0, in: session) }
+                                }
+                            }
+                            .buttonStyle(.borderedProminent).controlSize(.large)
+                            .accessibilityIdentifier("fleet-connect")
+                            .disabled(waiting)
+                            Text("Approve access for \(fleet.domain ?? "your server"). Readings stay on TeslaMate.")
+                                .font(.subheadline).foregroundStyle(Color.detailText)
+                                .multilineTextAlignment(.center)
                         }
-                        .buttonStyle(.borderedProminent).controlSize(.large)
-                        .accessibilityIdentifier("fleet-connect")
-                        .disabled(waiting)
-                        Text("Approve access for \(fleet.domain ?? "your server"). Readings stay on TeslaMate.")
-                            .font(.subheadline).foregroundStyle(Color.detailText)
-                            .multilineTextAlignment(.center)
                     }
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, 16).padding(.vertical, 12)
-                .frame(maxWidth: .infinity)
+                .background(Color(uiColor: .systemGroupedBackground))
+                .disabled(fleet.busy || submitting || fleet.unconfirmed)
+                feedback(waiting: waiting)
             }
-            .background(Color(uiColor: .systemGroupedBackground))
-            .disabled(fleet.busy || submitting || fleet.unconfirmed)
-            .safeAreaInset(edge: .bottom, spacing: 0) { feedback(waiting: waiting) }
         }
         .navigationTitle("Controls").navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
-        .task { await fleet.loadStatus() }
+        .toolbar {
+            if !fleet.isDemo {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if store.busy { ProgressView().accessibilityLabel("Refreshing status") }
+                    else {
+                        Button("Refresh TeslaMate status", systemImage: "arrow.clockwise") {
+                            Task { await store.refreshControls(for: fleet) }
+                        }
+                        .disabled(fleet.busy || reading == nil)
+                        .accessibilityHint("Checks TeslaMate without waking the vehicle.")
+                    }
+                }
+            }
+        }
+        .refreshable { await store.refreshControls(for: fleet) }
+        .task {
+            guard reading != nil else { return }
+            await fleet.loadStatus()
+            if !Task.isCancelled, phase == .active { await store.refreshControls(for: fleet) }
+        }
+        .task(id: phase) {
+            guard !fleet.isDemo, phase == .active else { return }
+            if fleet.awaitingStatus { await store.refreshControls(for: fleet) }
+            while reading != nil {
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                await store.refreshControls(for: fleet)
+            }
+        }
+        .task(id: fleet.sentAt) {
+            guard let sent = fleet.sentAt, sent.timeIntervalSinceNow > -20 else { return }
+            for seconds in [3, 12] {
+                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+                guard phase == .active else { return }
+                await store.refreshControls(for: fleet)
+            }
+        }
         .onDisappear {
             pending?.cancel()
             review = nil
@@ -181,6 +309,16 @@ private struct ControlsPage: View {
                 Text([item.caution, note].compactMap { $0 }.joined(separator: " "))
             }
         }
+    }
+
+    private func statusNote(at now: Date) -> String {
+        if fleet.isDemo { return "Demo only · Last known" }
+        if store.message != nil { return "Last known · Refresh failed" }
+        guard let checked = store.checkedAt else { return "Last known · Check unavailable" }
+        let age = now.timeIntervalSince(checked) < 60 ? "just now"
+            : checked.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
+        let quiet = reading?.status?.feedAt.map { now.timeIntervalSince($0) > 600 } ?? true
+        return quiet ? "Last known · No recent signal · Checked \(age)" : "Last known · Checked \(age)"
     }
 
     private var car: some View {
@@ -304,9 +442,16 @@ private struct ControlsPage: View {
         let row = size >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
         return VStack(spacing: 6) {
             row {
-                Label(climate ? "Climate" : "Charging", systemImage: climate ? "fanblades.fill" : "bolt.fill")
-                    .font(.headline).accessibilityAddTraits(.isHeader)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 3) {
+                    Label(climate ? "Climate" : "Charging", systemImage: climate ? "fanblades.fill" : "bolt.fill")
+                        .font(.headline).accessibilityAddTraits(.isHeader)
+                    if let status = reading?.lastKnown {
+                        let value = climate ? status.climateOn.map { $0 ? "On" : "Off" }
+                            : status.state == "charging" ? "In progress" : status.pluggedIn.map { $0 ? "Plugged in" : "Unplugged" }
+                        Text(value ?? "Unknown").font(.footnote).foregroundStyle(Color.detailText)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 8) {
                     command(climate ? "climateOn" : "chargeStart", "Start \(kind)") {
                         Image(systemName: "play.fill").frame(width: 44, height: 44)

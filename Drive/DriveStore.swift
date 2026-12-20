@@ -44,6 +44,11 @@ final class DriveStore {
                 reading?.recordedAt = .now.addingTimeInterval(-7200)
                 checkedAt = .now.addingTimeInterval(-3600)
                 message = "Offline. Showing your last reading."
+            } else if example == "open" {
+                reading?.status = VehicleStatus(state: "online", locked: false, windowsOpen: true,
+                                                driverFront: true, passengerRear: true, trunkOpen: true, feedAt: .now)
+            } else if example == "unreported" {
+                reading?.status = VehicleStatus(state: "offline", feedAt: .now)
             } else if example == "empty" {
                 reading = Snapshot(unit: "km", state: "unknown", week: [], trips: [], charges: [])
             }
@@ -99,6 +104,32 @@ final class DriveStore {
         await refresh()
     }
 
+    func controlsReading(for target: FleetStore) -> Snapshot? {
+        guard fleet === target, !needsSignIn,
+              isDemo || (connection?.validToken != nil && reading?.controlsCarID == target.car) else { return nil }
+        return reading
+    }
+
+    func refreshControls(for target: FleetStore) async {
+        guard !isDemo, !target.busy, signInURL == nil, controlsReading(for: target) != nil else { return }
+        await refresh()
+    }
+
+    private func expireSession() throws {
+        guard var current = connection else { return }
+        current.token = nil
+        current.expires = nil
+        connection = current
+        needsSignIn = true
+        message = "Sign in again to update your readings."
+        reading = current.summary
+        fleet = nil
+        do { try vault.save(current) } catch {
+            message = "Couldn’t clear the expired session. Disconnect and try again."
+            throw error
+        }
+    }
+
     func signInFailed() {
         signInURL = nil
         message = "Sign-in didn’t finish. Check that your server uses Cloudflare email codes."
@@ -116,8 +147,7 @@ final class DriveStore {
                 let reader = try Reader(address: connection.host, source: .history)
                 try await reader.saveCost(charge, cents: cents, token: connection.validToken)
             } catch CostFailure.signIn {
-                needsSignIn = true
-                message = "Sign in again to update your readings."
+                try? expireSession()
                 throw CostFailure.signIn
             }
         }
@@ -175,6 +205,7 @@ final class DriveStore {
             reading = snapshot
             if current.source == .history, current.validToken != nil, let car = snapshot.controlsCarID {
                 if fleet?.car != car { fleet = FleetStore(self) }
+                fleet?.observe(snapshot.status)
             } else {
                 fleet = nil
             }
@@ -182,19 +213,7 @@ final class DriveStore {
             needsSignIn = false
             try vault.save(current)
         } catch ReadFailure.signIn {
-            if connection != nil {
-                needsSignIn = true
-                message = "Sign in again to update your readings."
-                reading = connection?.summary
-                connection?.token = nil
-                connection?.expires = nil
-                if let connection {
-                    do { try vault.save(connection) } catch {
-                        message = "Couldn’t clear the expired session. Disconnect and try again."
-                        return
-                    }
-                }
-            }
+            do { try expireSession() } catch { return }
             if interactive && cookie == nil {
                 signInURL = try? Reader(address: address.trimmingCharacters(in: .whitespacesAndNewlines),
                                         source: source).url

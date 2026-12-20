@@ -1,0 +1,45 @@
+# Optional. The existing reader never joins MQTT. Only the subscriber can write this tmpfs.
+services:
+  drive:
+    environment:
+      CF_STATUS_EMAIL_SHA256: ${CF_STATUS_EMAIL_SHA256:?One approved Cloudflare Access email digest required}
+    volumes:
+      - type: volume
+        source: vehicle
+        target: /run/vehicle
+        read_only: true
+        volume: { nocopy: true }
+
+  drive-status:
+    image: eclipse-mosquitto:2@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
+    entrypoint: ["/bin/sh", "/status.sh"]
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 16m
+    pids_limit: 12
+    environment:
+      STATUS_CAR_ID: ${STATUS_CAR_ID:?One approved TeslaMate car ID required}
+    volumes:
+      - ./status.sh:/status.sh:ro
+      - type: volume
+        source: vehicle
+        target: /run/vehicle
+        volume: { nocopy: true }
+    tmpfs:
+      - /mosquitto/data:ro,noexec,nosuid,nodev,size=4k
+      - /mosquitto/log:ro,noexec,nosuid,nodev,size=4k
+    networks: [mqtt]
+    logging: { driver: none }
+
+volumes:
+  vehicle:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=64k,mode=0700,uid=65532,gid=65532,noexec,nosuid,nodev"
+networks:
+  mqtt: { external: true, name: "${MQTT_NETWORK:-teslamate_mqtt}" }

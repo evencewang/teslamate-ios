@@ -2,16 +2,11 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log"
 	"net/http"
 	"os"
-	"strings"
-
-	"github.com/coreos/go-oidc/v3/oidc"
 )
 
 type costEditor struct {
@@ -34,18 +29,6 @@ func configuredEditor() *costEditor {
 		err := writer.QueryRowContext(ctx, "SELECT atrium_cost.save($1,$2,$3,$4)", id, start, previous, cents).Scan(&saved)
 		return saved, err
 	}}
-}
-
-func (e *costEditor) allowed(token *oidc.IDToken) bool {
-	if e == nil {
-		return false
-	}
-	var claims struct{ Type, Email string }
-	if token.Claims(&claims) != nil || claims.Type != "app" || claims.Email == "" {
-		return false
-	}
-	sum := sha256.Sum256([]byte(strings.ToLower(claims.Email)))
-	return hex.EncodeToString(sum[:]) == e.emailDigest
 }
 
 func (e *costEditor) patch(ctx context.Context, w http.ResponseWriter, r *http.Request) {

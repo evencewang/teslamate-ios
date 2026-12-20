@@ -180,9 +180,16 @@ final class FleetStore {
     private(set) var requiresPairing = false
     private(set) var pairingURL: URL?
     private(set) var busy = false
-    private(set) var message: String?
+    private var notice: String?
+    var message: String? {
+        notice ?? (awaiting == nil ? nil : "Command accepted. Waiting for TeslaMate.")
+    }
+
+    var awaitingStatus: Bool { awaiting != nil }
     private(set) var unconfirmed = false
     private(set) var retryAt: Date?
+    private(set) var sentAt: Date?
+    private var awaiting: String?
 
     init(_ store: DriveStore,
          identifier: @escaping () async -> String? = PhoneApproval.identifier,
@@ -265,6 +272,7 @@ final class FleetStore {
     private func update(_ reply: FleetReply) {
         guard let domain = reply.domain else { return }
         linked = reply.linked
+        if !linked { awaiting = nil; sentAt = nil }
         requiresPairing = reply.requiresPairing == true
         pairingURL = linked ? URL(string: "https://www.tesla.com/_ak/" + domain) : nil
         setCooldown(reply.retryAfter ?? 0)
@@ -277,49 +285,49 @@ final class FleetStore {
     func acknowledge() {
         guard unconfirmed else { return }
         unconfirmed = false
-        message = nil
+        notice = nil
     }
 
     private func perform(cancellation: String = "Cancelled. Nothing was sent to the vehicle.",
                          _ operation: () async throws -> Void) async {
         guard !busy, !unconfirmed else { return }
         busy = true
-        message = nil
+        notice = nil
         defer { busy = false }
         do {
             try await operation()
         } catch FleetFailure.cancelled {
-            message = cancellation
+            notice = cancellation
         } catch FleetFailure.approvalInterrupted {
-            message = "iPhone approval was interrupted. Keep Atrium Drive open and try again."
+            notice = "iPhone approval was interrupted. Keep Atrium Drive open and try again."
         } catch FleetFailure.approvalFailed {
-            message = "Couldn’t verify your identity. Try Face ID or your passcode again."
+            notice = "Couldn’t verify your identity. Try Face ID or your passcode again."
         } catch FleetFailure.signInClosed {
-            message = "Tesla sign-in closed before it finished."
+            notice = "Tesla sign-in closed before it finished."
         } catch FleetFailure.signInPresentation {
-            message = "Couldn’t open Tesla sign-in. Keep Atrium Drive open and try again."
+            notice = "Couldn’t open Tesla sign-in. Keep Atrium Drive open and try again."
         } catch FleetFailure.signInDenied {
-            message = "Tesla sign-in returned without access. Review the permissions and try again."
+            notice = "Tesla sign-in returned without access. Review the permissions and try again."
         } catch FleetFailure.invalidCallback {
-            message = "Couldn’t verify Tesla’s sign-in response. Start again from Controls."
+            notice = "Couldn’t verify Tesla’s sign-in response. Start again from Controls."
         } catch FleetFailure.enrollment {
             clearReadiness()
             phoneID = await identifier()
             needsSetup = phoneID == nil
-            message = "Check this iPhone’s approval on your Mac."
+            notice = "Check this iPhone’s approval on your Mac."
         } catch FleetFailure.access {
             clearReadiness()
-            message = "Refresh Overview to sign in again."
+            notice = "Refresh Overview to sign in again."
         } catch FleetFailure.unconfirmed {
             unconfirmed = true
-            message = Self.feedback("unconfirmed")
+            notice = Self.feedback("unconfirmed")
         } catch FleetFailure.response(let error, let delay) {
             if error == "unconfirmed" { unconfirmed = true }
             if error == "rateLimited" { setCooldown(delay > 0 ? delay : 60) }
             if error == "unpaired" { requiresPairing = true }
-            message = Self.feedback(error)
+            notice = Self.feedback(error)
         } catch {
-            message = "Controls unavailable. Check the server and connection."
+            notice = "Controls unavailable. Check the server and connection."
         }
     }
 
@@ -346,7 +354,7 @@ final class FleetStore {
             guard await self.identifier() == id, !Task.isCancelled else { throw FleetFailure.enrollment }
             self.phoneID = id
             self.needsSetup = false
-            self.message = "Approve this iPhone on your Mac."
+            self.notice = "Approve this iPhone on your Mac."
         }
     }
 
@@ -379,7 +387,7 @@ final class FleetStore {
         await perform {
             let request = FleetRequest(op: "disconnect", car: self.car)
             self.update(try await self.approve(request, token: self.session()))
-            self.message = "Tesla disconnected from this server."
+            self.notice = "Tesla disconnected from this server."
         }
     }
 
@@ -387,13 +395,26 @@ final class FleetStore {
         guard linked, retryAt.map({ $0 <= .now }) ?? true else { return }
         await perform {
             if self.isDemo {
-                self.message = "Simulated. No command sent."
+                self.notice = "Simulated. No command sent."
                 return
             }
             let command = FleetRequest(op: "command", car: self.car, action: action, value: value)
             self.update(try await self.approve(command, token: self.session()))
-            self.message = "Vehicle confirmed the command. Refresh Overview for the latest TeslaMate reading."
+            self.sentAt = .now
+            self.awaiting = nil
+            if self.store?.reading?.status?.matches(action) == false {
+                self.awaiting = action
+            } else {
+                self.notice = "Command accepted. TeslaMate readings can lag."
+            }
         }
+    }
+
+    func observe(_ status: VehicleStatus?) {
+        guard let awaiting, let sentAt, let status, let feedAt = status.feedAt, feedAt >= sentAt,
+              status.matches(awaiting) == true else { return }
+        self.awaiting = nil
+        self.sentAt = nil
     }
 
     static func feedback(_ code: String) -> String {
