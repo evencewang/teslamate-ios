@@ -28,7 +28,7 @@ struct History: View {
                         } label: {
                             row(start: charge.start, minutes: charge.minutes,
                                 amount: charge.kWh.map { quantity($0, unit: "kWh") },
-                                from: charge.from, to: charge.to)
+                                from: charge.from, to: charge.to, cost: charge.cost)
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("charge-row")
@@ -58,26 +58,33 @@ struct History: View {
             .foregroundStyle(Color.detailText).padding(.vertical, 12)
     }
 
-    private func row(start: Date, minutes: Int, amount: String?, from: Int? = nil, to: Int? = nil) -> some View {
+    private func row(start: Date, minutes: Int, amount: String?, from: Int? = nil, to: Int? = nil,
+                     cost: Double? = nil) -> some View {
         let local = Date.FormatStyle(timeZone: snapshot.timeZone)
         var calendar = Calendar.current
         calendar.timeZone = snapshot.timeZone
         let sameYear = calendar.isDate(start, equalTo: .now, toGranularity: .year)
         let date = local.month(.abbreviated).day()
-        let when = VStack(alignment: .leading, spacing: 4) {
-            Text(start.formatted(sameYear ? date.weekday(.abbreviated) : date.year())).font(.body.weight(.medium))
-            Text("\(start.formatted(local.hour().minute())) · \(duration(minutes))")
-                .foregroundStyle(Color.detailText).font(.footnote)
+        let day = start.formatted(sameYear ? date.weekday(.abbreviated) : date.year())
+        let dateTime = "\(day) · \(start.formatted(local.hour().minute()))"
+        let when = Text(dateTime)
+            .foregroundStyle(Color.detailText).font(.footnote)
+        let value = Text(amount ?? "Unavailable").font(.headline)
+        let priceText = cost.map { snapshot.editCosts == true ? cad($0) : $0.formatted(.number.precision(.fractionLength(2...4))) }
+        let price = Group {
+            if let priceText {
+                Label(priceText, systemImage: "tag").font(.footnote.weight(.medium)).foregroundStyle(Color.detailText)
+            }
         }
-        let value = Group {
-            if let amount { Text(amount).font(.headline).monospacedDigit() }
-        }
+        let time = Text(duration(minutes)).font(.subheadline.weight(.medium))
         let levels = Group {
             if let from, let to {
                 Text("\(from)% → \(to)%").font(.footnote).foregroundStyle(Color.detailText)
-                    .accessibilityHidden(true)
             }
         }
+        var details = [amount ?? "Unavailable", duration(minutes)]
+        if let from, let to { details.append("\(from) to \(to) percent") }
+        if let priceText { details.append("Cost \(priceText)") }
         return HStack(spacing: 12) {
             if charging {
                 ChargeRing(from: from, to: to).frame(width: 42, height: 42)
@@ -97,23 +104,28 @@ struct History: View {
                 .frame(width: 42, height: 42).accessibilityHidden(true)
             }
             ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline) {
-                    when.fixedSize()
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 4) { value; levels }.fixedSize()
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) { value; price.fixedSize() }
+                        when
+                    }.fixedSize()
+                    Spacer(minLength: 0)
+                    VStack(alignment: .trailing, spacing: 4) { time; levels }.fixedSize()
                 }
-                VStack(alignment: .leading, spacing: 4) { when; value; levels }
+                VStack(alignment: .leading, spacing: 4) { value; when; time; levels; price }
             }
+            .monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: "chevron.forward")
                 .font(.footnote.weight(.semibold)).foregroundStyle(Color.detailText).accessibilityHidden(true)
         }
         .padding(.vertical, 14)
         .contentShape(.rect)
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(from.flatMap { a in to.map { b in "\(a) to \(b) percent" } } ?? "")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(dateTime)
+        .accessibilityValue(details.joined(separator: ", "))
     }
-
 }
 
 private struct ChargeRing: View {
@@ -314,34 +326,71 @@ struct HistoryDetail: View {
 
 }
 
+extension View {
+    // Native menu pickers can clip a wrapped date at accessibility text sizes.
+    @ViewBuilder func chartPicker(_ title: String, large: Bool) -> some View {
+        if large {
+            Menu {
+                self.pickerStyle(.inline)
+            } label: {
+                HStack {
+                    Text(title)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption)
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 44).contentShape(.rect)
+            }
+        } else {
+            self.pickerStyle(.menu).frame(minHeight: 44)
+        }
+    }
+
+    @ViewBuilder func roomForLabels(large: Bool, start: String) -> some View {
+        if large {
+            self.chartScrollableAxes(.horizontal)
+                .chartXVisibleDomain(length: 4)
+                .chartScrollPosition(initialX: start)
+        } else {
+            self
+        }
+    }
+}
+
 private struct WeekChart: View {
     let days: [Day]
     let zone: TimeZone
     let unit: String
     let amount: (Day) -> Double?
-    @State private var selection: String?
+    @State private var selection: Date?
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        let selected = selection.flatMap { key in days.first { label($0) == key } }
+        let selected = days.first { $0.day == selection }
         let values = days.compactMap(amount)
         let total = values.count == days.count ? values.reduce(0, +) : nil
-        let title = selected.map { label($0) } ?? "Last 7 days"
-        let reading = quantity(selected.map(amount) ?? total, unit: unit)
+        let reading = Text(quantity(selected.map(amount) ?? total, unit: unit))
+            .font(.largeTitle.weight(.semibold)).monospacedDigit()
+        let picker = Picker("Period", selection: Binding(
+            get: { selected?.day }, set: { selection = $0 }
+        )) {
+            Text("Last 7 days").tag(Date?.none)
+            ForEach(days.reversed(), id: \.day) { day in
+                Text(label(day)).tag(Optional(day.day))
+            }
+        }
+        let period = picker.chartPicker(selected.map(label) ?? "Last 7 days", large: size.isAccessibilitySize)
+            .font(.subheadline.weight(.medium))
+            .accessibilityIdentifier("history-period")
         VStack(alignment: .leading, spacing: 14) {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(reading).fixedSize()
-                    Spacer(minLength: 12)
-                    Text(title).font(.subheadline.weight(.medium)).foregroundStyle(Color.detailText).fixedSize()
+                    reading.fixedSize()
+                    Spacer(minLength: 8)
+                    period.fixedSize()
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(reading)
-                    Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
-                }
+                VStack(alignment: .leading, spacing: 0) { reading; period }
             }
-            .font(.largeTitle.weight(.semibold)).monospacedDigit()
-            .accessibilityElement(children: .combine)
 
             if values.contains(where: { $0 > 0 }) {
                 Chart(days, id: \.day) { day in
@@ -349,7 +398,7 @@ private struct WeekChart: View {
                     let value = amount(day)
                     BarMark(x: .value("Day", name), y: .value(unit, value ?? 0), width: .ratio(0.56))
                         .cornerRadius(6)
-                        .foregroundStyle(Color.accentColor.opacity(selected == nil || selection == name ? 1 : 0.3))
+                        .foregroundStyle(Color.accentColor.opacity(selected == nil || selection == day.day ? 1 : 0.35))
                         .annotation(position: .top) {
                             if value == nil { Text("—").font(.caption).accessibilityHidden(true) }
                         }
@@ -376,10 +425,12 @@ private struct WeekChart: View {
                 .chartGesture { proxy in
                     SpatialTapGesture().onEnded { tap in
                         let key = proxy.value(atX: tap.location.x, as: String.self)
-                        selection = selection == key ? nil : key
+                        let tapped = days.first { label($0) == key }?.day
+                        selection = selection == tapped ? nil : tapped
                     }
                 }
-                .frame(height: 152)
+                .roomForLabels(large: size.isAccessibilitySize, start: label(days[max(0, days.count - 4)]))
+                .frame(height: size.isAccessibilitySize ? 268 : 152)
             }
             if values.count != days.count {
                 Text("Some days have missing readings.")

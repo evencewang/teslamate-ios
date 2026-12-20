@@ -48,7 +48,7 @@ struct QuickActionLabel: View {
                 .frame(width: 54, height: 54)
                 .background(Color(uiColor: .secondarySystemBackground), in: Circle())
                 .accessibilityHidden(true)
-            Text(title).font(.caption.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+            Text(title).font(stacked ? .caption.weight(.medium) : .body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: stacked ? .center : .leading)
         .foregroundStyle(.primary)
@@ -60,12 +60,14 @@ struct QuickActionLabel: View {
 struct RootView: View {
     @Bindable var store: DriveStore
     @State private var settings = false
+    @State private var confirmDisconnect = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("distanceUnit") private var distanceUnit = ""
     @AppStorage("temperatureUnit") private var temperatureUnit = ""
     @AppStorage("pressureUnit") private var pressureUnit = ""
 
     @State private var section = SectionID.overview
+    @State private var weekOpens: [SectionID: Int] = [:]
 
     private enum SectionID: String, CaseIterable {
         case overview = "Overview", trips = "Trips", charging = "Charges", trends = "Trends"
@@ -102,6 +104,7 @@ struct RootView: View {
                             .navigationBarTitleDisplayMode(.inline)
                             .toolbar { toolbar }
                         }
+                        .id("\(page.rawValue)-\(weekOpens[page, default: 0])")
                         .tabItem { Label(page.rawValue, systemImage: page.icon) }
                         .tag(page)
                     }
@@ -149,7 +152,7 @@ struct RootView: View {
             if store.source == .standard && !store.isDemo {
                 enableHistory
             }
-            WeekSummary(snapshot: snapshot)
+            WeekSummary(snapshot: snapshot, openTrips: { openWeek(.trips) }, openCharges: { openWeek(.charging) })
             if let vehicle = snapshot.vehicle {
                 VehicleDetails(snapshot: snapshot, vehicle: vehicle)
             }
@@ -173,6 +176,12 @@ struct RootView: View {
         } else {
             History(snapshot: snapshot, charging: page == .charging)
         }
+    }
+
+    private func openWeek(_ page: SectionID) {
+        // An explicit weekly shortcut must not restore a previous trip map or selected day.
+        weekOpens[page, default: 0] += 1
+        section = page
     }
 
     private var enableHistory: some View {
@@ -244,7 +253,7 @@ struct RootView: View {
                 Landscape()
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Atrium Drive").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                    Text("Your TeslaMate dashboard.").foregroundStyle(Color.detailText)
+                    Text("Connect to your TeslaMate server.").foregroundStyle(Color.detailText)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -272,8 +281,8 @@ struct RootView: View {
                     if typeSize.isAccessibilitySize { picker.pickerStyle(.menu) }
                     else { picker.pickerStyle(.segmented) }
                     Text(store.source == .history
-                         ? "Trips, charges and trends. Requires the add-on."
-                         : "Current readings from TeslaMate.")
+                         ? "Adds trips, charges and trends. Requires the server add-on."
+                         : "Current readings. No add-on needed.")
                         .font(.subheadline).foregroundStyle(Color.detailText)
                 }
 
@@ -334,17 +343,17 @@ private extension RootView {
             Form {
                 Section("Display units") {
                     Picker("Distance", selection: $distanceUnit) {
-                        Text("TeslaMate").tag("")
+                        Text("Automatic (\(store.reading?.unit ?? "km"))").tag("")
                         Text("km").tag("km")
                         Text("mi").tag("mi")
                     }
                     Picker("Temperature", selection: $temperatureUnit) {
-                        Text("TeslaMate").tag("")
+                        Text("Automatic (°\(store.reading?.vehicle?.temperatureUnit ?? "C"))").tag("")
                         Text("°C").tag("C")
                         Text("°F").tag("F")
                     }
                     Picker("Tire pressure", selection: $pressureUnit) {
-                        Text("TeslaMate").tag("")
+                        Text("Automatic (\(store.reading?.vehicle?.pressureUnit ?? "bar"))").tag("")
                         Text("bar").tag("bar")
                         Text("psi").tag("psi")
                     }
@@ -366,17 +375,27 @@ private extension RootView {
                         Text("Connection")
                     } footer: {
                         Text(history
-                             ? "Standard reads only the TeslaMate dashboard."
+                             ? "Standard hides history and controls. Any Tesla connection stays linked."
                              : "Requires the optional service on this server. If it’s unavailable, you’ll stay on Standard.")
                     }
                     Section {
-                        Button("Disconnect", role: .destructive) {
-                            settings = false
-                            store.disconnect()
-                        }
-                        .disabled(store.busy)
+                        Button("Disconnect TeslaMate…", role: .destructive) { confirmDisconnect = true }
+                            .disabled(store.busy || store.fleet?.busy == true)
+                            .accessibilityIdentifier("disconnect-dashboard")
+                            .alert("Disconnect TeslaMate?", isPresented: $confirmDisconnect) {
+                                Button("Cancel", role: .cancel) {}
+                                Button("Disconnect", role: .destructive) {
+                                    guard !store.busy, store.fleet?.busy != true else { return }
+                                    store.disconnect()
+                                    settings = false
+                                }
+                            } message: {
+                                Text("This clears the dashboard session and saved reading on this iPhone. Any Tesla connection on the server stays linked.")
+                            }
                     } footer: {
-                        Text("Removes the saved session and last reading from this iPhone.")
+                        if store.fleet != nil {
+                            Text("To remove Tesla access, use the connection menu in Controls first.")
+                        }
                     }
                 }
             }

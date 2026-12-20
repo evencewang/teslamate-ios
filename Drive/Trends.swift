@@ -62,7 +62,7 @@ struct Trends: View {
                 Text(option.rawValue).tag(option)
             }
         }
-        .pickerStyle(.menu).accessibilityIdentifier("trend-metric")
+        .chartPicker(metric.rawValue, large: size.isAccessibilitySize).accessibilityIdentifier("trend-metric")
         let intervals = Picker("Period", selection: $showDays) {
             Text("12 months").tag(false)
             Text("7 days").tag(true)
@@ -70,7 +70,7 @@ struct Trends: View {
         let period = Group {
             if hasMonths && metric.hasDays && snapshot.week?.isEmpty == false {
                 if size.isAccessibilitySize {
-                    intervals.pickerStyle(.menu)
+                    intervals.chartPicker(daily ? "7 days" : "12 months", large: true)
                 } else {
                     intervals.pickerStyle(.segmented)
                 }
@@ -131,28 +131,35 @@ struct Trends: View {
         )) {
             ForEach(points.reversed(), id: \.date) { entry in Text(entry.label).tag(entry.date) }
         }
-        .pickerStyle(.menu).accessibilityIdentifier("trend-date")
+        .chartPicker(point.label, large: size.isAccessibilitySize).accessibilityIdentifier("trend-date")
         return VStack(alignment: .leading, spacing: 4) {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline) { value.fixedSize(); Spacer(); date.fixedSize() }
                 VStack(alignment: .leading, spacing: 0) { value; date }
             }
-            if let previous = points.last(where: { $0.date < point.date }), let amount = previous.amount {
-                HStack(spacing: 6) {
-                    if let current = point.amount, current != amount {
-                        Image(systemName: current > amount ? "arrow.up.right" : "arrow.down.right")
-                            .accessibilityLabel(current > amount ? "Up from" : "Down from")
-                    }
-                    Text("\(display(amount)) · \(previous.label)")
+            if let current = point.amount, let previous = points.last(where: { $0.date < point.date }),
+               let amount = previous.amount {
+                let change = display(abs(current - amount))
+                let same = change == display(0)
+                let direction = current > amount ? "Up" : "Down"
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: same ? "equal" : current > amount ? "arrow.up.right" : "arrow.down.right")
+                        .foregroundStyle(Color.accentColor)
+                    Text(same ? "Similar to \(previous.label)" : "\(change) \(current > amount ? "more" : "less") than \(previous.label)")
                 }
-                .font(.subheadline).foregroundStyle(Color.detailText)
-                .accessibilityElement(children: .combine)
+                .font(.subheadline).monospacedDigit().foregroundStyle(Color.detailText)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(same ? "Similar to \(previous.label)" : "\(direction) \(change) from \(previous.label)")
+                .accessibilityValue("Previously \(display(amount))")
+                .accessibilityAddTraits(.isStaticText)
+                .accessibilityIdentifier("trend-change")
             }
         }
     }
 
     private func chart(_ points: [Point], selected: Point) -> some View {
-        let step = size.isAccessibilitySize ? 3 : daily ? 1 : 2
+        let step = size.isAccessibilitySize || daily ? 1 : 2
         let labels = points.indices.filter { ($0 - points.count + 1) % step == 0 }.map { points[$0].label }
         return Chart(points, id: \.date) { point in
             if let value = point.amount {
@@ -183,7 +190,9 @@ struct Trends: View {
             AxisMarks(values: labels) { axis in
                 if let label = axis.as(String.self), let point = points.first(where: { $0.label == label }) {
                     AxisValueLabel {
-                        Text(point.date.formatted(daily ? format.weekday(.abbreviated) : format.month(.abbreviated)))
+                        let short = size.isAccessibilitySize
+                        Text(point.date.formatted(daily ? format.weekday(short ? .narrow : .abbreviated)
+                                                  : format.month(short ? .narrow : .abbreviated)))
                             .foregroundStyle(Color.detailText)
                     }
                 }
@@ -201,6 +210,7 @@ struct Trends: View {
                 if let tapped = points.first(where: { $0.label == label }) { selection = tapped.date }
             }
         }
+        .roomForLabels(large: size.isAccessibilitySize, start: points[max(0, points.count - 4)].label)
         .frame(height: min(290, chartHeight))
     }
 
@@ -227,21 +237,27 @@ struct Trends: View {
         }
         if let totals = snapshot.totals {
             statistics("All time", trips: totals.trips, charges: totals.charges, km: totals.km,
-                       added: totals.addedKWh, cost: totals.cost, priced: totals.priced)
-            if let start = totals.since {
-                Text("Since \(start.formatted(format.month(.abbreviated).day().year()))")
-                    .font(.footnote).foregroundStyle(Color.detailText)
-            }
+                       added: totals.addedKWh, cost: totals.cost, priced: totals.priced, since: totals.since)
         }
     }
 
     private func statistics(_ title: String, trips: Int, charges: Int, km: Double?, added: Double?,
-                            cost: Double?, priced: Int) -> some View {
+                            cost: Double?, priced: Int, since: Date? = nil) -> some View {
         let layout = size >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) :
             AnyLayout(HStackLayout(alignment: .top, spacing: 16))
         return VStack(alignment: .leading, spacing: 14) {
             Divider()
-            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            let heading = Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            if let since {
+                let start = Text("Since \(since.formatted(format.month(.abbreviated).day().year()))")
+                    .font(.footnote).foregroundStyle(Color.detailText)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline) { heading.fixedSize(); Spacer(); start.fixedSize() }
+                    VStack(alignment: .leading, spacing: 4) { heading; start }
+                }
+            } else {
+                heading
+            }
             layout {
                 activity(trips, trips == 1 ? "trip" : "trips", symbol: "steeringwheel",
                          reading: snapshot.distance(km).map { quantity($0, unit: snapshot.unit) })

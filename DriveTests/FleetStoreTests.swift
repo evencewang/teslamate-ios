@@ -227,6 +227,7 @@ final class FleetStoreTests: XCTestCase {
         XCTAssertNil(fleet.phoneID)
         await fleet.setupPhone()
         XCTAssertEqual(fleet.phoneID, keyID)
+        XCTAssertTrue(fleet.awaitingPhoneApproval)
         XCTAssertFalse(fleet.needsSetup || fleet.deviceReady)
         await fleet.connect { _ in XCTFail(); throw FleetFailure.cancelled }
         await fleet.send("lock")
@@ -250,6 +251,35 @@ final class FleetStoreTests: XCTestCase {
         XCTAssertTrue(server.messages.isEmpty)
     }
 
+    @MainActor func testUnreachableServiceKeepsTheLocalFingerprintAvailableWithoutGrantingAccess() async throws {
+        let store = try await dashboard()
+        var id: String?
+        var available = false
+        var requests: [String] = []
+        let fleet = FleetStore(store, identifier: { id }, provision: {
+            id = keyID
+            return keyID
+        }, sign: { _, _ in XCTFail("Must not approve commands"); throw FleetFailure.unavailable }) { _, req, _ in
+            requests.append(req.op)
+            if !available { throw FleetFailure.unavailable }
+            return FleetReply(linked: true, requiresPairing: true, domain: "keys.example.org", keyID: keyID)
+        }
+        await fleet.loadStatus()
+        await fleet.setupPhone()
+        XCTAssertTrue(fleet.awaitingPhoneApproval)
+        await fleet.loadStatus()
+        XCTAssertEqual(fleet.phoneID, keyID)
+        XCTAssertFalse(fleet.deviceReady || fleet.linked)
+        XCTAssertNil(fleet.pairingURL)
+        await fleet.send("unlock")
+        available = true
+        await fleet.loadStatus()
+        XCTAssertTrue(fleet.deviceReady && fleet.linked)
+        XCTAssertFalse(fleet.awaitingPhoneApproval)
+        XCTAssertNil(fleet.keyHint)
+        XCTAssertEqual(requests, ["status", "status"])
+    }
+
     @MainActor func testLinkPairingAndDisconnectionOnlyUseExplicitRequests() async throws {
         let store = try await dashboard()
         let snapshot = store.reading
@@ -265,10 +295,11 @@ final class FleetStoreTests: XCTestCase {
             XCTAssertEqual(url.absoluteString, oauth)
             return try XCTUnwrap(URL(string: "atriumdrive://fleet/callback?state=" + state + "&code=a%2Bb"))
         }
-        XCTAssertTrue(fleet.linked && fleet.requiresPairing)
+        XCTAssertTrue(fleet.linked)
+        XCTAssertEqual(fleet.keyHint, .setup)
         XCTAssertEqual(fleet.pairingURL?.absoluteString, "https://www.tesla.com/_ak/keys.example.org")
         await fleet.send("temperature", value: 215)
-        XCTAssertFalse(fleet.requiresPairing)
+        XCTAssertNil(fleet.keyHint)
         await fleet.disconnect()
         await fleet.send("temperature", value: 215)
         XCTAssertFalse(fleet.linked)
@@ -277,6 +308,46 @@ final class FleetStoreTests: XCTestCase {
                                            "challenge", "command", "challenge", "disconnect"])
         XCTAssertEqual(server.messages.count, 5)
         XCTAssertEqual(store.reading, snapshot)
+    }
+
+    @MainActor func testRestartCannotRePromptForPairingAndOnlyRejectionOffersRecovery() async throws {
+        let store = try await dashboard()
+        let server = Fixture()
+        var rejected = true
+        server.edit = { request, reply in
+            if request.op == "status" { reply.requiresPairing = true }
+            if request.op == "command", rejected { reply.error = "unpaired" }
+        }
+        let fleet = server.client(store)
+        await fleet.loadStatus()
+        await fleet.loadStatus()
+        XCTAssertEqual(server.operations, ["status", "status"])
+        XCTAssertTrue(server.messages.isEmpty)
+        XCTAssertTrue(fleet.linked && fleet.deviceReady)
+        XCTAssertFalse(fleet.awaitingPhoneApproval)
+        XCTAssertNil(fleet.keyHint)
+        XCTAssertNotNil(fleet.pairingURL)
+
+        await fleet.send("lock")
+        XCTAssertEqual(fleet.keyHint, .rejected)
+        XCTAssertNil(fleet.message)
+        fleet.dismissKeyHint()
+        XCTAssertNil(fleet.keyHint)
+        XCTAssertNotNil(fleet.pairingURL)
+        XCTAssertEqual(server.operations, ["status", "status", "challenge", "command"])
+        await fleet.loadStatus()
+        XCTAssertNil(fleet.keyHint)
+        await fleet.send("lock")
+        XCTAssertEqual(fleet.keyHint, .rejected)
+        rejected = false
+        await fleet.send("lock")
+        XCTAssertNil(fleet.keyHint)
+        await fleet.loadStatus()
+        XCTAssertNil(fleet.keyHint)
+        XCTAssertEqual(server.operations.filter { $0 == "command" }.count, 3)
+        await fleet.disconnect()
+        XCTAssertNil(fleet.pairingURL)
+        XCTAssertNil(fleet.keyHint)
     }
 
     @MainActor func testSignInWaitsForTheWindowAndStopsOnTimeoutOrCancellation() async throws {

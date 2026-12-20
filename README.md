@@ -24,7 +24,7 @@ Standard needs no extra server software. For history, follow the [add-on setup o
 
 ## Explore the readings
 
-- **Overview** shows battery, range and charging power. Tap the clock for the exact sample time (**Recorded**) and last successful refresh (**Checked**). The add-on flags readings older than 30 minutes. The [tire diagram](Screenshots/Tires.png) uses the last full vehicle sample, which can be older. Expand **Vehicle details** for more readings.
+- **Overview** shows battery, range and charging power. Tap the clock for the exact sample time (**Recorded**) and last successful refresh (**Checked**). The add-on flags readings older than 30 minutes. The [tire diagram](Screenshots/Tires.png) uses the last full vehicle sample, which can be older. Expand **Vehicle details** for more readings. Tap **Driven** or **Energy added** to open the full week. Pick a day on either chart to see its total, then choose **Last 7 days** to reset.
 - **[Trips](Screenshots/Trips.png)** shows daily distance and up to 40 completed drives. Each clock marks a departure time. Tap a drive for speed, elevation change, estimated energy use and a route map.
 - **[Charges](Screenshots/Charges.png)** shows daily energy added and up to 40 sessions. Each ring shows the battery level before and after charging. Tap a session for estimated grid energy, efficiency and recorded cost.
 - **[Trends](Screenshots/Trends.png)** compares 12 calendar months and shows all-time totals. Switch distance or energy added to seven days, then tap a bar or choose a date to see its value. The add-on groups completed sessions by end date in the server’s time zone.
@@ -59,9 +59,11 @@ With [the optional TeslaMate status feed](Server/README.md#optional-vehicle-stat
 
 ## Optional vehicle controls
 
-The [separate command service](Commands/README.md) supports one owner and one car in Tesla’s North American Fleet API region. Before connecting Tesla, open **Overview → Controls → Set up this iPhone**. Approve the local key, then use the [trusted Mac enrollment steps](Commands/README.md#5-enroll-the-iphone). Tap **Check approval** after setup. Choose **Connect Tesla** and authorize the app. For **Pair virtual key**, verify the car and domain in the Tesla app before accepting.
+The [separate command service](Commands/README.md) supports one owner and one car in Tesla’s North American Fleet API region. Before connecting Tesla, open **Overview → Controls → Set up this iPhone**. Approve the local key, then use the [trusted Mac enrollment steps](Commands/README.md#5-enroll-the-iphone). Tap **Check approval** after setup. Choose **Connect Tesla** and authorize the app. If the car already has the virtual key, tap **Done**. Otherwise, choose **Open Tesla app** and verify the car and domain before accepting.
 
-Tap the controls around the car for locks, windows, trunks, lights and the horn. The two sliders select a proposed cabin temperature or charge limit. Tap **Set** to review it. Every live command requires a confirmation and fresh Face ID, Touch ID or passcode approval. The server checks your iPhone’s signature for that exact action. Linking and disconnecting require approval too.
+**Controls → ••• → Virtual key** opens the same instructions later. The app offers help after a new connection or a key rejection. Opening Controls never sends a test command or checks pairing through Tesla.
+
+Tap the controls around the car for locks, windows, trunks, lights and the horn. Climate and charging show last-known readings above the **Start** and **Stop** controls. The two sliders select a proposed cabin temperature or charge limit. Tap **Set** to review it. Every live command requires a confirmation and fresh Face ID, Touch ID or passcode approval. The server checks your iPhone’s signature for that exact action. Linking and disconnecting require approval too.
 
 Fleet commands may incur charges. Atrium Drive sends no wake requests, collects no background Fleet data and never retries automatically. If confirmation times out, check the vehicle before trying again.
 
@@ -93,11 +95,11 @@ When you open a drive or the vehicle location map, OpenFreeMap receives tile req
 
 ## Privacy
 
-The sign-in window uses a temporary browser session. The device-only Keychain holds the connection settings, expiring Access session and a small summary for offline use. Trip and charging history, trends and detailed vehicle readings, including lock and window status, stay in memory. **Settings → Disconnect** clears the saved connection, session and summary on this iPhone.
+The sign-in window uses a temporary browser session. The device-only Keychain holds the connection settings, expiring Access session and a small summary for offline use. Trip and charging history, trends and detailed vehicle readings, including lock and window status, stay in memory. **Settings → Disconnect TeslaMate** clears the saved connection, session and summary on this iPhone.
 
 TeslaMate’s dashboard HTML can include a VIN and precise location. The app ignores the VIN and reads the location only when you open the map. The history snapshot excludes both fields. Neither data source needs Tesla credentials, database passwords or service tokens on the phone.
 
-For controls, the optional command server keeps the configured VIN, Tesla tokens and vehicle signing key. The iPhone keeps a separate device-bound approval key. Only its public key is exported to your trusted Mac. A dashboard session alone cannot authorize controls. Before changing cars, use **Controls → Disconnect Tesla** and follow the [server instructions](Commands/README.md#disconnect-or-change-cars). Disconnecting the dashboard alone leaves the server authorization in place.
+For controls, the optional command server keeps the configured VIN, Tesla tokens and vehicle signing key. The iPhone keeps a separate device-bound approval key. Only its public key is exported to your trusted Mac. A dashboard session alone cannot authorize controls. Before changing cars, use **Controls → ••• → Disconnect Tesla** and follow the [server instructions](Commands/README.md#disconnect-or-change-cars). Disconnecting the dashboard alone leaves the server authorization in place.
 
 Use Demo for screenshots and bug reports. Keep server addresses, authentication details, raw responses and real travel history private.
 

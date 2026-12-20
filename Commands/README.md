@@ -180,7 +180,7 @@ print(hashlib.sha256(point).hexdigest()[:12].upper())
 PY
 ```
 
-Compare those 12 hexadecimal digits with the phone’s fingerprint. If they differ, stop. Transfer `$export_dir/approval.pub` unchanged using a trusted administrative channel to a private location outside the repository on the server. Verify the file matches the Mac copy byte for byte. The 65-byte uncompressed P-256 point uses standard padded Base64, exactly 88 ASCII bytes with no newline.
+Compare those 12 hexadecimal digits with the phone’s fingerprint. If the service is still offline, reopen Controls and choose **Show iPhone fingerprint**. If they differ, stop. Transfer `$export_dir/approval.pub` unchanged using a trusted administrative channel to a private location outside the repository on the server. Verify the file matches the Mac copy byte for byte. The 65-byte uncompressed P-256 point uses standard padded Base64, exactly 88 ASCII bytes with no newline.
 
 Back in `Commands` on the server, set `incoming` to the verified file’s path. Stop if a grant or approval key already exists. Follow the recovery procedure below for key changes.
 
@@ -221,7 +221,9 @@ Confirm a signed-out request to `https://car.example.org/mobile/v1/controls` rea
 
 On iPhone, select **History add-on**, refresh and open **Overview → Controls → Connect Tesla**. The Worker returns the code and state to the active iPhone session. The protected service exchanges the code. Sign-in state expires after ten minutes and is consumed on the first exchange attempt, even on timeout. Start sign-in again if it expires.
 
-Tap **Pair virtual key** and verify the car and domain in the Tesla app before accepting. A pairing reminder may reappear after a restart because the service never polls Tesla. No test command is required.
+A new link can open **Virtual key**. If you have already added the key, tap **Done**. Otherwise, choose **Open Tesla app**, verify the car and domain, then follow Tesla’s prompts. Reopen it from **Controls → ••• → Virtual key**. The app offers recovery if Tesla explicitly rejects a key.
+
+The service’s `requiresPairing` hint means it has not confirmed a command since linking or restarting. The app ignores that hint on routine status checks. Closing the sheet or opening Tesla does not establish pairing. No test command is required.
 
 Starting sign-in, completing it, sending any vehicle command and disconnecting each require fresh owner authentication and a separately signed challenge. Each approval is bound to the owner, host, car and specific operation, including the selected action and value. It is valid once for 30 seconds, including time spent refreshing the token. Only one action can run at a time.
 
@@ -232,7 +234,7 @@ The server allows up to 25 seconds per request, including up to 10 seconds for v
 
 ## Disconnect or change cars
 
-**Disconnect Tesla** clears this server’s tokens. For full revocation, also revoke the application in your Tesla account and remove the virtual key under **Locks** in the vehicle. If sign-in expires, disconnect and reconnect. TeslaMate stays connected.
+**Controls → ••• → Disconnect Tesla** clears this server’s tokens. For full revocation, also revoke the application in your Tesla account and remove the virtual key under **Locks** in the vehicle. If sign-in expires, disconnect and reconnect. TeslaMate stays connected.
 
 **Disconnect Tesla before changing phones, the pinned key, the enabled car, configured ID or VIN, Access identity, protected hostname, Tesla client ID or redirect URI.** Keep the original configuration until disconnection succeeds. To retire controls, [stop the optional status subscriber](../Server/README.md#optional-vehicle-status) if enabled, remove the controls route and disable the opt-in.
 

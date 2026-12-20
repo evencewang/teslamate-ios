@@ -40,6 +40,48 @@ import XCTest
         try app.performAccessibilityAudit(for: .all.subtracting(.elementDetection))
     }
 
+    func testWeeklyShortcutReturnsToTheWeekAfterLeavingADetailOpen() throws {
+        launch("trips")
+        XCTAssertTrue(app.tabBars.buttons["Charges"].waitForExistence(timeout: 8))
+        app.tabBars.buttons["Charges"].tap()
+        let period = app.buttons["history-period"]
+        let day = try XCTUnwrap(app.otherElements.matching(identifier: "daily-reading").allElementsBoundByIndex.last)
+        let label = day.label
+        period.tap()
+        app.buttons[label].tap()
+        app.buttons.matching(identifier: "charge-row").firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Charge details"].waitForExistence(timeout: 5))
+        app.tabBars.buttons["Overview"].tap()
+        let shortcut = app.buttons["week-charges"]
+        if !shortcut.isHittable { app.swipeUp() }
+        shortcut.tap()
+        XCTAssertTrue(app.staticTexts["Recent charges"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["67.4 kWh"].exists)
+    }
+
+    func testWeeklySummariesOpenHistoryAndDayPickerResets() throws {
+        launch("trips")
+        for kind in ["trips", "charges"] {
+            let summary = app.buttons["week-" + kind]
+            XCTAssertTrue(summary.waitForExistence(timeout: 6))
+            if !summary.isHittable { app.swipeUp() }
+            summary.tap()
+            XCTAssertTrue(app.staticTexts["Recent " + kind].waitForExistence(timeout: 5))
+            let period = app.buttons["history-period"]
+            let bars = app.otherElements.matching(identifier: "daily-reading")
+            let day = try XCTUnwrap(bars.allElementsBoundByIndex.last)
+            let title = day.label
+            let reading = try XCTUnwrap(day.value as? String)
+            period.tap()
+            app.buttons[title].tap()
+            XCTAssertTrue(app.staticTexts[reading].waitForExistence(timeout: 3))
+            period.tap()
+            app.buttons["Last 7 days"].tap()
+            XCTAssertTrue(app.staticTexts[kind == "trips" ? "447.3 km" : "67.4 kWh"].waitForExistence(timeout: 3))
+            app.tabBars.buttons["Overview"].tap()
+        }
+    }
+
     func testOverviewShortcutsOpenOnlyTheSelectedDetail() {
         launch("trips")
         XCTAssertTrue(app.buttons["last-trip"].waitForExistence(timeout: 8))
@@ -80,6 +122,11 @@ import XCTest
             var covered: Set<String> = []
             let tabFrame = app.tabBars.firstMatch.frame
             let rows = app.buttons.matching(identifier: unit == "km" ? "trip-row" : "charge-row")
+            if unit == "kWh" {
+                let firstCharge = try XCTUnwrap(rows.firstMatch.value as? String)
+                XCTAssertTrue(firstCharge.contains("69 to 82 percent"))
+                XCTAssertTrue(firstCharge.split(whereSeparator: \.isWhitespace).joined(separator: " ").contains("Cost CAD 2.28"))
+            }
             let split = rows.allElementsBoundByIndex.first { $0.frame.intersects(tabFrame) }
             let bottom = split?.frame.minY ?? tabFrame.minY
             try app.performAccessibilityAudit(for: [.contrast, .textClipped, .hitRegion,
@@ -147,6 +194,9 @@ import XCTest
         app.tabBars.buttons["Trends"].tap()
         XCTAssertTrue(app.staticTexts["All time"].waitForExistence(timeout: 4))
         XCTAssertEqual(app.otherElements.matching(identifier: "monthly-reading").count, 12)
+        let change = app.descendants(matching: .any)["trend-change"]
+        XCTAssertTrue(change.label.hasPrefix("Down 175 km from"))
+        XCTAssertTrue((change.value as? String)?.contains("1,128 km") == true)
         app.buttons["trend-metric"].tap()
         app.buttons["Est. full range"].tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Estimated range at 100%'"))
@@ -195,8 +245,8 @@ import XCTest
         XCTAssertTrue((app.otherElements["Front tires · L / R"].value as? String)?.contains("2.84 / 2.88 bar") == true)
         XCTAssertEqual(app.otherElements["Rated range"].value as? String, "203 mi")
         app.buttons["Settings"].tap()
-        choose("Tire pressure", "TeslaMate")
-        choose("Distance", "TeslaMate")
+        choose("Tire pressure", "Automatic (psi)")
+        choose("Distance", "Automatic (km)")
         app.navigationBars["Settings"].buttons["Done"].tap()
         XCTAssertTrue((app.otherElements["Front tires · L / R"].value as? String)?.contains("psi") == true)
     }
@@ -208,10 +258,10 @@ import XCTest
         if !entry.isHittable { app.swipeUp() }
         entry.tap()
         XCTAssertTrue(app.navigationBars["Controls"].waitForExistence(timeout: 5))
-        let locks = app.otherElements["status-locks"]
-        let windows = app.otherElements["status-windows"]
+        let locks = app.descendants(matching: .any)["status-locks"]
+        let windows = app.descendants(matching: .any)["status-windows"]
         XCTAssertEqual(locks.value as? String, "Unlocked")
-        XCTAssertGreaterThan(locks.frame.minY, app.otherElements["status-vehicle"].frame.maxY)
+        XCTAssertGreaterThan(locks.frame.minY, app.descendants(matching: .any)["status-vehicle"].frame.maxY)
         XCTAssertGreaterThan(windows.frame.minY, locks.frame.maxY)
         XCTAssertLessThanOrEqual(windows.frame.maxX, app.frame.maxX)
         try app.performAccessibilityAudit(for: [.textClipped, .sufficientElementDescription, .trait])
@@ -223,13 +273,13 @@ import XCTest
             let entry = app.buttons["vehicle-controls"]
             XCTAssertTrue(entry.waitForExistence(timeout: 8))
             let open = example == "open"
-            XCTAssertEqual(app.otherElements["status-locks"].value as? String, open ? "Unlocked" : "Unknown")
+            XCTAssertEqual(app.descendants(matching: .any)["status-locks"].value as? String, open ? "Unlocked" : "Unknown")
             entry.tap()
             XCTAssertTrue(app.navigationBars["Controls"].waitForExistence(timeout: 5))
-            let status = app.otherElements["status-vehicle"]
+            let status = app.descendants(matching: .any)["status-vehicle"]
             XCTAssertEqual(status.value as? String, open ? "Awake" : "Offline")
             XCTAssertLessThan(status.frame.maxY, app.buttons["fleet-lock"].frame.minY)
-            XCTAssertEqual(app.otherElements["status-windows"].value as? String, open ? "Open" : "Unknown")
+            XCTAssertEqual(app.descendants(matching: .any)["status-windows"].value as? String, open ? "Open" : "Unknown")
             XCTAssertEqual(app.staticTexts["Open or vented · Driver front, Passenger rear"].exists, open)
             XCTAssertFalse(app.alerts.firstMatch.exists)
             try app.performAccessibilityAudit(for: [.hitRegion, .textClipped, .sufficientElementDescription, .trait])
@@ -243,10 +293,13 @@ import XCTest
         entry.tap()
         XCTAssertTrue(app.navigationBars["Controls"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Demo only'")).firstMatch.exists)
-        XCTAssertEqual(app.otherElements["status-vehicle"].value as? String, "Awake")
-        XCTAssertEqual(app.otherElements["status-locks"].value as? String, "Locked")
-        XCTAssertEqual(app.otherElements["status-windows"].value as? String, "Closed")
+        XCTAssertEqual(app.descendants(matching: .any)["status-vehicle"].value as? String, "Awake")
+        XCTAssertEqual(app.descendants(matching: .any)["status-locks"].value as? String, "Locked")
+        XCTAssertEqual(app.descendants(matching: .any)["status-windows"].value as? String, "Closed")
         XCTAssertFalse(app.buttons["fleet-connect"].exists)
+        XCTAssertFalse(app.buttons["fleet-pair"].exists)
+        XCTAssertFalse(app.buttons["fleet-connection"].exists)
+        XCTAssertFalse(app.buttons["fleet-disconnect"].exists)
         XCTAssertLessThan(app.buttons["fleet-frunk"].frame.midY, app.buttons["fleet-trunk"].frame.midY)
         XCTAssertTrue(app.buttons["fleet-lock"].isHittable)
         XCTAssertTrue(app.buttons["fleet-unlock"].isHittable)
@@ -268,6 +321,10 @@ import XCTest
         XCTAssertTrue(app.alerts["Set charge limit to 80%?"].waitForExistence(timeout: 3))
         app.alerts.buttons["Cancel"].tap()
         app.swipeUp()
+        XCTAssertEqual(app.sliders["fleet-temperature-stepper"].label, "Target temperature")
+        XCTAssertEqual(app.sliders["fleet-limit-stepper"].label, "Charge limit")
+        XCTAssertEqual(app.buttons["fleet-climateOn"].label, "Start climate")
+        XCTAssertEqual(app.buttons["fleet-chargeStop"].label, "Stop charging")
         let slider = app.sliders["fleet-limit-stepper"]
         XCTAssertTrue(slider.waitForExistence(timeout: 3))
         slider.adjust(toNormalizedSliderPosition: 0.25)
@@ -278,6 +335,9 @@ import XCTest
         limit.tap()
         XCTAssertTrue(app.alerts["Set charge limit to \(selected)?"].waitForExistence(timeout: 3))
         app.alerts.buttons["Cancel"].tap()
+        app.buttons["fleet-help"].tap()
+        XCTAssertTrue(app.navigationBars["How controls work"].waitForExistence(timeout: 4))
+        app.navigationBars["How controls work"].buttons["Done"].tap()
         for name in ["trunk","frunk","ventWindows","closeWindows","flashLights","honk"] {
             XCTAssertTrue(app.buttons["fleet-" + name].exists)
         }

@@ -85,17 +85,26 @@ struct VehicleStatusStrip: View {
                      status.windowsOpen == nil ? "questionmark.circle" : status.windowsOpen == true ? "window.vertical.open" : "window.vertical.closed",
                      alert: status.windowsOpen == true)
             }
-            if !compact, status.windowsOpen == true {
-                let names = status.openWindows.joined(separator: ", ")
-                Text(names.isEmpty ? "Open includes vented windows" : "Open or vented · \(names)")
-                    .font(.footnote.weight(.medium)).foregroundStyle(warning)
-            }
+            let showWindows = !compact && status.windowsOpen == true
             let open = [status.doorsOpen == true ? "Door open" : nil,
                         status.frunkOpen == true ? "Frunk open" : nil,
                         status.trunkOpen == true ? "Trunk open" : nil].compactMap { $0 }
-            if !open.isEmpty {
-                Label(open.joined(separator: " · "), systemImage: "exclamationmark.triangle")
-                    .font(.footnote.weight(.medium)).foregroundStyle(warning)
+            if showWindows || !open.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        if showWindows {
+                            let names = status.openWindows.joined(separator: ", ")
+                            Text(names.isEmpty ? "Windows open or vented" : "Open or vented · \(names)")
+                        }
+                        if !open.isEmpty { Text(open.joined(separator: " · ")) }
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .font(.footnote.weight(.medium)).foregroundStyle(warning)
+                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .background(warning.opacity(0.09), in: .rect(cornerRadius: 12))
+                .padding(.top, 4)
             }
         }
         .multilineTextAlignment(stacked ? .leading : .center)
@@ -133,6 +142,7 @@ struct VehicleStatusStrip: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(value)
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityIdentifier("status-" + title.lowercased())
     }
 }
@@ -148,6 +158,11 @@ private struct ControlsPage: View {
     @State private var temperature = 210
     @State private var limit: Int
     @State private var review: Review?
+    @State private var checkingConnection = true
+    @State private var showKey = false
+    @State private var keyOpenFailed = false
+    @State private var showHelp = false
+    @State private var showFingerprint = false
     @State private var pending: Task<Void, Never>?
     private var submitting: Bool { pending != nil }
     private var reading: Snapshot? { store.controlsReading(for: fleet) }
@@ -195,9 +210,10 @@ private struct ControlsPage: View {
                             VStack(spacing: 8) {
                                 VehicleStatusStrip(status: reading.lastKnown, compact: false)
                                 TimelineView(.periodic(from: .now, by: 30)) { context in
-                                    Text(statusNote(at: context.date))
+                                    Label(statusNote(at: context.date), systemImage: "clock")
                                         .font(.footnote).foregroundStyle(Color.detailText)
-                                        .multilineTextAlignment(.center)
+                                        .frame(maxWidth: .infinity, alignment: size.isAccessibilitySize ? .leading : .center)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                             .padding(.vertical, 8)
@@ -205,19 +221,13 @@ private struct ControlsPage: View {
                         if reading == nil {
                             ContentUnavailableView("Status unavailable", systemImage: "car",
                                                    description: Text("Return to Overview and refresh this vehicle."))
+                        } else if checkingConnection && !fleet.isDemo {
+                            car.frame(height: 250).padding(.top, 12)
+                            ProgressView("Checking this iPhone…")
                         } else if !fleet.isDemo && !fleet.deviceReady {
                             phoneSetup
                         } else if fleet.linked {
-                            if fleet.requiresPairing { pairKey }
                             controls.disabled(waiting)
-                            if !fleet.isDemo {
-                                if !fleet.requiresPairing { pairKey }
-                                Button("Disconnect Tesla", role: .destructive) {
-                                    review = Review(action: "disconnect", title: "Disconnect Tesla", value: 0)
-                                }
-                                .frame(minHeight: 44)
-                                .accessibilityIdentifier("fleet-disconnect")
-                            }
                         } else {
                             car.frame(height: 290).padding(.vertical, 16)
                             Button("Connect Tesla", systemImage: "link") {
@@ -257,11 +267,35 @@ private struct ControlsPage: View {
                     }
                 }
             }
+            if fleet.linked, fleet.deviceReady, !fleet.isDemo {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("Virtual key", systemImage: "key") { showKey = true }
+                            .accessibilityIdentifier("fleet-key")
+                        Divider()
+                        Button("Disconnect Tesla", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                            review = Review(action: "disconnect", title: "Disconnect Tesla", value: 0)
+                        }
+                        .accessibilityIdentifier("fleet-disconnect")
+                    } label: {
+                        Label("Tesla connection", systemImage: "ellipsis")
+                    }
+                    .accessibilityIdentifier("fleet-connection")
+                    .disabled(!canManage)
+                }
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { canManage && (showKey || fleet.keyHint != nil) },
+            set: { if !$0 { dismissKey() } }
+        )) {
+            virtualKey.coveredWhenInactive()
         }
         .refreshable { await store.refreshControls(for: fleet) }
         .task {
             guard reading != nil else { return }
             await fleet.loadStatus()
+            checkingConnection = false
             if !Task.isCancelled, phase == .active { await store.refreshControls(for: fleet) }
         }
         .task(id: phase) {
@@ -284,7 +318,10 @@ private struct ControlsPage: View {
             pending?.cancel()
             review = nil
         }
-        .onChange(of: fleet.linked) { review = nil }
+        .onChange(of: fleet.linked) { _, linked in
+            review = nil
+            if !linked { dismissKey() }
+        }
         .onChange(of: fleet.isDemo) { review = nil }
         .onChange(of: fleet.message) { _, text in
             if let text { AccessibilityNotification.Announcement(text).post() }
@@ -337,21 +374,34 @@ private struct ControlsPage: View {
             Text("Approve each action with Face ID or your passcode. Setup leaves Tesla disconnected.")
                 .font(.subheadline).foregroundStyle(Color.detailText)
                 .multilineTextAlignment(.center)
-        } else if let id = fleet.phoneID, let bytes = Data(base64Encoded: id), bytes.count == 32 {
-            VStack(spacing: 6) {
-                Text("Match this fingerprint on your Mac")
-                    .font(.subheadline).foregroundStyle(Color.detailText)
-                Text(bytes.prefix(6).map { String(format: "%02X", $0) }.joined())
-                    .font(.system(.title3, design: .monospaced).weight(.medium))
-                    .speechSpellsOutCharacters()
-                    .privacySensitive()
+        } else {
+            let reveal = fleet.awaitingPhoneApproval || showFingerprint
+            if let id = fleet.phoneID, let bytes = Data(base64Encoded: id), bytes.count == 32,
+               bytes.base64EncodedString() == id {
+                if reveal {
+                    VStack(spacing: 6) {
+                        Text("Match this fingerprint on your Mac")
+                            .font(.subheadline).foregroundStyle(Color.detailText)
+                        Text(bytes.prefix(6).map { String(format: "%02X", $0) }.joined())
+                            .font(.system(.title3, design: .monospaced).weight(.medium))
+                            .speechSpellsOutCharacters().privacySensitive()
+                            .accessibilityIdentifier("fleet-fingerprint")
+                    }
+                    .multilineTextAlignment(.center)
+                } else {
+                    Button { showFingerprint = true } label: {
+                        Label("Show iPhone fingerprint", systemImage: "key")
+                            .frame(minHeight: 44).contentShape(.rect)
+                    }
+                    .accessibilityIdentifier("fleet-show-fingerprint")
+                }
             }
-            .multilineTextAlignment(.center)
-            Button("Check approval", systemImage: "checkmark.shield") {
+            Button(reveal ? "Check approval" : "Check connection",
+                   systemImage: reveal ? "checkmark.shield" : "arrow.clockwise") {
                 begin { await fleet.loadStatus() }
             }
             .buttonStyle(.borderedProminent).controlSize(.large)
-            .accessibilityIdentifier("fleet-check-approval")
+            .accessibilityIdentifier(reveal ? "fleet-check-approval" : "fleet-check-connection")
         }
     }
 
@@ -371,10 +421,33 @@ private struct ControlsPage: View {
         }
         adjustment(climate: true)
         adjustment(climate: false)
-        Text("Fast-charge preconditioning is in the Tesla app under Charging, if supported.")
-            .font(.footnote).foregroundStyle(Color.detailText)
-            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 8)
+        Button { showHelp = true } label: {
+            Label("How controls work", systemImage: "info.circle")
+                .font(.subheadline)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(.rect)
+        }
+        .accessibilityIdentifier("fleet-help")
+        .sheet(isPresented: $showHelp) {
+            NavigationStack {
+                List {
+                    Section("Vehicle status") {
+                        Text("TeslaMate shows the last reported state. Refreshing won’t wake the car. Open windows may be vented or fully open.")
+                    }
+                    Section("Approvals") {
+                        Text(fleet.isDemo ? "Demo controls simulate actions on this iPhone." : "Review each action, then approve it on this iPhone. Tesla may charge for a command. Check the car before repeating an unconfirmed action.")
+                    }
+                    Section("Fast charging") {
+                        Text("Cabin climate adjusts the interior. For battery preconditioning, open Charging in the Tesla app if your car supports it.")
+                    }
+                }
+                .navigationTitle("How controls work").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { showHelp = false } }
+                }
+            }
+            .presentationDetents(size.isAccessibilitySize ? [.large] : [.fraction(0.68), .large])
+        }
     }
 
     private var compartments: some View {
@@ -434,53 +507,74 @@ private struct ControlsPage: View {
         }
     }
 
+    private func currentSetting(climate: Bool) -> String {
+        guard let reading else { return "Unknown" }
+        let status = reading.lastKnown
+        if climate {
+            let temperature = reading.vehicle?.insideC.map { snapshot.temperature($0) }
+            return [status.climateOn.map { $0 ? "On" : "Off" } ?? "Unknown", temperature].compactMap { $0 }.joined(separator: " · ")
+        }
+        let power = reading.state == "charging" ? reading.powerKW.map { quantity($0, unit: "kW") } : nil
+        let state = status.state == "charging" ? power ?? "In progress" : status.pluggedIn.map { $0 ? "Plugged in" : "Unplugged" }
+        return [reading.battery.map { "\($0)%" }, state ?? "Unknown"].compactMap { $0 }.joined(separator: " · ")
+    }
+
     private func adjustment(climate: Bool) -> some View {
         let kind = climate ? "climate" : "charging"
         let field = climate ? "temperature" : "charge limit"
         let value = climate ? $temperature : $limit
         let newValue = climate ? snapshot.temperature(Double(temperature) / 10) : "\(limit)%"
         let row = size >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
-        return VStack(spacing: 6) {
+        return VStack(alignment: .leading, spacing: 12) {
             row {
-                VStack(alignment: .leading, spacing: 3) {
-                    Label(climate ? "Climate" : "Charging", systemImage: climate ? "fanblades.fill" : "bolt.fill")
-                        .font(.headline).accessibilityAddTraits(.isHeader)
-                    if let status = reading?.lastKnown {
-                        let value = climate ? status.climateOn.map { $0 ? "On" : "Off" }
-                            : status.state == "charging" ? "In progress" : status.pluggedIn.map { $0 ? "Plugged in" : "Unplugged" }
-                        Text(value ?? "Unknown").font(.footnote).foregroundStyle(Color.detailText)
+                VStack(alignment: .leading, spacing: 4) {
+                    Label {
+                        Text(climate ? "Climate" : "Charging")
+                    } icon: {
+                        Image(systemName: climate ? "fanblades.fill" : "bolt.fill").foregroundStyle(Color.accentColor)
                     }
+                    .font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(currentSetting(climate: climate))
+                        .font(.subheadline).monospacedDigit().foregroundStyle(Color.detailText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: 8) {
+                HStack(spacing: 0) {
                     command(climate ? "climateOn" : "chargeStart", "Start \(kind)") {
-                        Image(systemName: "play.fill").frame(width: 44, height: 44)
+                        Text("Start").padding(.horizontal, 12).frame(minWidth: 64, minHeight: 44)
                     }
+                    Divider().frame(height: 18)
                     command(climate ? "climateOff" : "chargeStop", "Stop \(kind)") {
-                        Image(systemName: "stop.fill").frame(width: 44, height: 44)
+                        Text("Stop").padding(.horizontal, 12).frame(minWidth: 64, minHeight: 44)
                     }
                 }
-                .font(.body.weight(.medium))
-                .background(Color(uiColor: .tertiarySystemFill), in: .capsule)
+                .fixedSize(horizontal: true, vertical: false)
+                .font(.subheadline.weight(.semibold))
+                .background(Color(uiColor: .tertiarySystemFill), in: .rect(cornerRadius: 12))
             }
-            row {
-                Slider(value: Binding(get: { Double(value.wrappedValue) },
-                                      set: { value.wrappedValue = Int($0.rounded()) }),
-                       in: climate ? 150...280 : 50...100, step: climate ? 5 : 1)
-                    .frame(minHeight: 44)
-                    .accessibilityLabel("New \(field)").accessibilityValue(newValue)
-                    .accessibilityIdentifier(climate ? "fleet-temperature-stepper" : "fleet-limit-stepper")
-                command(climate ? "temperature" : "chargeLimit", "Set \(field) to \(newValue)", value.wrappedValue) {
-                    Text("Set \(newValue)").font(.subheadline.weight(.semibold)).monospacedDigit()
-                        .foregroundStyle(Color.accentColor).fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 12).frame(minWidth: 98, minHeight: 44)
-                        .background(Color.accentColor.opacity(0.1), in: .rect(cornerRadius: 12))
+            Divider()
+            VStack(alignment: .leading, spacing: 3) {
+                Text(climate ? "Target temperature" : "Charge limit")
+                    .font(.caption.weight(.medium)).foregroundStyle(Color.detailText).accessibilityHidden(true)
+                row {
+                    Slider(value: Binding(get: { Double(value.wrappedValue) },
+                                          set: { value.wrappedValue = Int($0.rounded()) }),
+                           in: climate ? 150...280 : 50...100, step: climate ? 5 : 1)
+                        .frame(minHeight: 44)
+                        .accessibilityLabel(climate ? "Target temperature" : "Charge limit").accessibilityValue(newValue)
+                        .accessibilityIdentifier(climate ? "fleet-temperature-stepper" : "fleet-limit-stepper")
+                    command(climate ? "temperature" : "chargeLimit", "Set \(field) to \(newValue)", value.wrappedValue) {
+                        Text("Set \(newValue)").font(.subheadline.weight(.semibold)).monospacedDigit()
+                            .foregroundStyle(Color.accentColor).fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 12).frame(minWidth: 98, minHeight: 44)
+                            .background(Color.accentColor.opacity(0.1), in: .rect(cornerRadius: 12))
+                    }
+                    .layoutPriority(1)
                 }
-                .layoutPriority(1)
             }
         }
         .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 22))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
     }
 
     private func command(_ name: String, _ title: String, _ value: Int = 0,
@@ -496,31 +590,71 @@ private struct ControlsPage: View {
         .accessibilityIdentifier("fleet-" + name)
     }
 
-    @ViewBuilder private var pairKey: some View {
-        if let url = fleet.pairingURL {
-            VStack(spacing: 6) {
-                Button("Pair virtual key", systemImage: "key") { openURL(url) }
-                    .frame(minHeight: 44)
+    private var canManage: Bool {
+        !fleet.isDemo && fleet.deviceReady && fleet.linked && fleet.pairingURL != nil &&
+        !fleet.busy && !submitting && !fleet.unconfirmed && reading != nil
+    }
+
+    private func dismissKey() {
+        showKey = false
+        keyOpenFailed = false
+        fleet.dismissKeyHint()
+    }
+
+    private var virtualKey: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Image(systemName: "key.fill").font(.largeTitle).foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                    Text(fleet.keyHint == .rejected ? "Tesla didn’t recognize this key" : "Add the key once per car")
+                        .font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
+                    Text(fleet.keyHint == .rejected
+                         ? "Check this car’s keys in Tesla. If the key is missing, add it and match the domain below."
+                         : "Already added this key? Tap Done. Otherwise, check the car and match this domain in Tesla before accepting.")
+                        .foregroundStyle(Color.detailText)
+                    if let domain = fleet.domain {
+                        Text(domain).font(.body.monospaced()).textSelection(.enabled)
+                            .privacySensitive().fixedSize(horizontal: false, vertical: true)
+                    }
+                    if keyOpenFailed {
+                        Text("Couldn’t open Tesla. Check that the Tesla app is installed.").font(.callout)
+                    }
+                    Button {
+                        guard canManage, let url = fleet.pairingURL else { return }
+                        openURL(url) { accepted in
+                            if accepted { dismissKey() } else { keyOpenFailed = true }
+                        }
+                    } label: {
+                        Label("Open Tesla app", systemImage: "arrow.up.forward.app")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canManage)
                     .accessibilityIdentifier("fleet-pair")
-                if fleet.requiresPairing {
-                    Text("Check the car and \(fleet.domain ?? "the domain") in the Tesla app before pairing.")
-                        .font(.subheadline).foregroundStyle(Color.detailText)
-                        .multilineTextAlignment(.center)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(24)
+            }
+            .navigationTitle("Virtual key").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done", action: dismissKey) }
             }
         }
+        .presentationDetents(size.isAccessibilitySize ? [.large] : [.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     @ViewBuilder private func feedback(waiting: Bool) -> some View {
-        if fleet.busy || submitting || fleet.message != nil || waiting {
+        if !checkingConnection && (fleet.busy || submitting || fleet.message != nil || waiting) {
             VStack(spacing: 4) {
                 if fleet.busy || submitting {
                     ProgressView().accessibilityLabel("Checking approval")
                 } else {
                     if let message = fleet.message { Text(message) }
                     if fleet.unconfirmed {
-                        Button("Acknowledge") { fleet.acknowledge() }
-                            .frame(minHeight: 44)
+                        Button { fleet.acknowledge() } label: {
+                            Text("Acknowledge").frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect)
+                        }
                     }
                     if waiting, let date = fleet.retryAt {
                         Text("Try again \(date.formatted(date: .abbreviated, time: .standard)).")

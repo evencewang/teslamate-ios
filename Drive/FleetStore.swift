@@ -177,7 +177,9 @@ final class FleetStore {
     private(set) var deviceReady = false
     private(set) var needsSetup = false
     private(set) var linked: Bool
-    private(set) var requiresPairing = false
+    enum KeyHint { case setup, rejected }
+    private(set) var keyHint: KeyHint?
+    private(set) var awaitingPhoneApproval = false
     private(set) var pairingURL: URL?
     private(set) var busy = false
     private var notice: String?
@@ -262,10 +264,15 @@ final class FleetStore {
         return result
     }
 
+    func dismissKeyHint() {
+        keyHint = nil
+    }
+
     private func clearReadiness() {
         deviceReady = false
         linked = false
-        requiresPairing = false
+        keyHint = nil
+        awaitingPhoneApproval = false
         pairingURL = nil
     }
 
@@ -273,7 +280,9 @@ final class FleetStore {
         guard let domain = reply.domain else { return }
         linked = reply.linked
         if !linked { awaiting = nil; sentAt = nil }
-        requiresPairing = reply.requiresPairing == true
+        // A server restart loses command history. A status reply cannot establish key pairing.
+        keyHint = nil
+        awaitingPhoneApproval = false
         pairingURL = linked ? URL(string: "https://www.tesla.com/_ak/" + domain) : nil
         setCooldown(reply.retryAfter ?? 0)
     }
@@ -314,7 +323,8 @@ final class FleetStore {
             clearReadiness()
             phoneID = await identifier()
             needsSetup = phoneID == nil
-            notice = "Check this iPhone’s approval on your Mac."
+            awaitingPhoneApproval = phoneID != nil
+            notice = awaitingPhoneApproval ? nil : "Set up this iPhone to authorize controls."
         } catch FleetFailure.access {
             clearReadiness()
             notice = "Refresh Overview to sign in again."
@@ -324,8 +334,11 @@ final class FleetStore {
         } catch FleetFailure.response(let error, let delay) {
             if error == "unconfirmed" { unconfirmed = true }
             if error == "rateLimited" { setCooldown(delay > 0 ? delay : 60) }
-            if error == "unpaired" { requiresPairing = true }
-            notice = Self.feedback(error)
+            if error == "unpaired", linked, pairingURL != nil {
+                keyHint = .rejected
+            } else {
+                notice = Self.feedback(error)
+            }
         } catch {
             notice = "Controls unavailable. Check the server and connection."
         }
@@ -354,7 +367,7 @@ final class FleetStore {
             guard await self.identifier() == id, !Task.isCancelled else { throw FleetFailure.enrollment }
             self.phoneID = id
             self.needsSetup = false
-            self.notice = "Approve this iPhone on your Mac."
+            self.awaitingPhoneApproval = true
         }
     }
 
@@ -378,7 +391,9 @@ final class FleetStore {
             }
             let code = try FleetOAuth.code(from: callback, state: state)
             let finish = FleetRequest(op: "finish", car: self.car, state: state, code: code)
-            self.update(try await self.approve(finish, token: token))
+            let result = try await self.approve(finish, token: token)
+            self.update(result)
+            if result.requiresPairing == true { self.keyHint = .setup }
         }
     }
 
@@ -424,7 +439,7 @@ final class FleetStore {
         case "unconfirmed": "No confirmation received. Check the vehicle before trying again."
         case "asleep": "The vehicle is asleep or unreachable. No wake request was sent."
         case "signIn": "Reconnect Tesla. If already linked, disconnect here first."
-        case "unpaired": "Pair the virtual key in the Tesla app first."
+        case "unpaired": "Tesla didn’t recognize the virtual key."
         case "unsupported": "This vehicle doesn’t support that signed command."
         case "region": "Check your Tesla account region and vehicle permissions."
         case "expired": "The confirmation expired. Review the command again."
