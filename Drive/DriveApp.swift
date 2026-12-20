@@ -34,23 +34,33 @@ extension View {
     func coveredWhenInactive() -> some View { modifier(PrivacyCover()) }
 }
 
-struct QuickActionLabel: View {
+struct VehicleRow: View {
     let title: String
     let symbol: String
-    @Environment(\.dynamicTypeSize) private var typeSize
+    var detail: String?
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        let stacked = !typeSize.isAccessibilitySize
-        let layout = stacked ? AnyLayout(VStackLayout(spacing: 7)) : AnyLayout(HStackLayout(spacing: 14))
-        layout {
+        HStack(spacing: 16) {
             Image(systemName: symbol)
-                .font(.system(size: 22, weight: .medium))
-                .frame(width: 54, height: 54)
-                .background(Color(uiColor: .secondarySystemBackground), in: Circle())
-                .accessibilityHidden(true)
-            Text(title).font(stacked ? .caption.weight(.medium) : .body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 21, weight: .medium))
+                .frame(width: 26).foregroundStyle(Color.detailText).accessibilityHidden(true)
+            let columns = size >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                                          : AnyLayout(HStackLayout(spacing: 8))
+            columns {
+                Text(title).font(.body.weight(.semibold))
+                if size < .xxLarge { Spacer(minLength: 0) }
+                if let detail {
+                    Text(detail).font(.subheadline).monospacedDigit().foregroundStyle(Color.detailText)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "chevron.forward").font(.footnote.weight(.medium))
+                .foregroundStyle(Color.secondary).accessibilityHidden(true)
         }
-        .frame(maxWidth: .infinity, alignment: stacked ? .center : .leading)
+        .padding(.vertical, 10)
+        .frame(minHeight: 56)
         .foregroundStyle(.primary)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
@@ -59,6 +69,8 @@ struct QuickActionLabel: View {
 
 struct RootView: View {
     @Bindable var store: DriveStore
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.verticalSizeClass) private var heightClass
     @State private var settings = false
     @State private var confirmDisconnect = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -90,19 +102,28 @@ struct RootView: View {
                     ForEach(SectionID.allCases, id: \.self) { page in
                         NavigationStack {
                             ScrollView {
-                                VStack(alignment: .leading, spacing: 12) {
+                                VStack(alignment: .leading, spacing: page == .overview ? 0 : 12) {
                                     notice
                                     content(page, snapshot, time)
                                 }
                                 .padding(.horizontal, 20)
                                 .padding(.bottom, 18)
                             }
+                            .safeAreaInset(edge: .top, spacing: 0) {
+                                if page == .overview {
+                                    vehicleHeader
+                                        .padding(.horizontal, 20)
+                                        .background(Color.driveCanvas.ignoresSafeArea(edges: .top))
+                                }
+                            }
+                            .background(Color.driveCanvas.ignoresSafeArea())
                             .refreshable {
                                 if !store.isDemo { await store.refresh(interactive: true) }
                             }
                             .navigationTitle(store.isDemo ? "Demo data" : page.rawValue)
                             .navigationBarTitleDisplayMode(.inline)
-                            .toolbar { toolbar }
+                            .toolbar(page == .overview ? .hidden : .automatic, for: .navigationBar)
+                            .toolbar { if page != .overview { toolbar } }
                         }
                         .id("\(page.rawValue)-\(weekOpens[page, default: 0])")
                         .tabItem { Label(page.rawValue, systemImage: page.icon) }
@@ -114,6 +135,18 @@ struct RootView: View {
             }
         }
         .environment(store)
+        // A confirmed action can outlive its sheet. Only poll the same TeslaMate feed in the foreground.
+        .task(id: phase == .active ? store.fleet?.sentAt : nil) {
+            guard phase == .active, let fleet = store.fleet, !fleet.isDemo, let sent = fleet.sentAt else { return }
+            let checks = fleet.waitingForWake ? [8, 20, 40, 58] : [3, 15]
+            for seconds in checks {
+                let delay = sent.addingTimeInterval(Double(seconds)).timeIntervalSinceNow
+                guard delay > 0 else { continue }
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard phase == .active, store.fleet === fleet, fleet.sentAt == sent else { return }
+                await store.refreshControls(for: fleet)
+            }
+        }
         .task(id: store.fleet?.wakeRetryAt) {
             guard let fleet = store.fleet, let until = fleet.wakeRetryAt else { return }
             do { try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow))) } catch { return }
@@ -148,21 +181,28 @@ struct RootView: View {
 
     @ViewBuilder private func content(_ page: SectionID, _ snapshot: Snapshot, _ checked: Date) -> some View {
         if page == .overview {
-            Dashboard(snapshot: snapshot, checkedAt: checked)
-            if store.fleet?.awaitingStatus == true {
-                Label("Waiting for TeslaMate", systemImage: "clock")
-                    .font(.footnote).foregroundStyle(Color.detailText).frame(maxWidth: .infinity)
-            }
-            quickActions(snapshot)
-            if store.source == .standard && !store.isDemo {
-                enableHistory
+            let layout = heightClass == .compact && !typeSize.isAccessibilitySize
+                ? AnyLayout(HStackLayout(alignment: .top, spacing: 36))
+                : AnyLayout(VStackLayout(spacing: 0))
+            layout {
+                Dashboard(snapshot: snapshot, checkedAt: checked)
+                VStack(spacing: 0) {
+                    if store.fleet?.awaitingStatus == true {
+                        Label("Waiting for TeslaMate", systemImage: "clock")
+                            .font(.footnote).foregroundStyle(Color.detailText).frame(maxWidth: .infinity)
+                    }
+                    vehicleMenu(snapshot)
+                    if store.source == .standard && !store.isDemo { enableHistory }
+                }
+                .frame(maxWidth: .infinity)
             }
             WeekSummary(snapshot: snapshot, openTrips: { openWeek(.trips) }, openCharges: { openWeek(.charging) })
+                .padding(.vertical, 14)
             if let vehicle = snapshot.vehicle {
                 VehicleDetails(snapshot: snapshot, vehicle: vehicle)
             }
             if let odometer = snapshot.odometer {
-                OdometerDetails(snapshot: snapshot, reading: odometer)
+                OdometerDetails(snapshot: snapshot, reading: odometer).padding(.top, 18)
             }
         } else if store.source == .standard && !store.isDemo {
             ContentUnavailableView {
@@ -199,57 +239,85 @@ struct RootView: View {
         .disabled(store.busy)
     }
 
-    @ViewBuilder private func quickActions(_ snapshot: Snapshot) -> some View {
+    @ViewBuilder private func vehicleMenu(_ snapshot: Snapshot) -> some View {
         let signedIn = store.isDemo ? snapshot.week?.isEmpty == false : store.connection?.validToken != nil
-        let trip = snapshot.trips?.first
-        let charge = snapshot.charges?.first
-        if signedIn || trip != nil || charge != nil {
-            let layout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(alignment: .top, spacing: 4))
-            layout {
-                if signedIn, let fleet = store.fleet, store.isDemo || snapshot.controlsCarID != nil {
-                    VehicleControls(snapshot: snapshot, fleet: fleet)
-                }
-                if signedIn { TripMapView(trip: nil) }
-                if let trip {
-                    NavigationLink { HistoryDetail(snapshot: snapshot, entry: .trip(trip)) } label: {
-                        QuickActionLabel(title: "Last trip", symbol: "road.lanes")
-                    }
-                    .accessibilityValue(snapshot.tripDistance(trip) ?? "")
-                    .accessibilityIdentifier("last-trip")
-                }
-                if let charge {
-                    NavigationLink { HistoryDetail(snapshot: snapshot, entry: .charge(charge)) } label: {
-                        QuickActionLabel(title: "Last charge", symbol: "bolt.fill")
-                    }
-                    .accessibilityValue(quantity(charge.kWh, unit: "kWh"))
-                    .accessibilityIdentifier("last-charge")
-                }
+        VStack(spacing: 0) {
+            if signedIn, let fleet = store.fleet, store.isDemo || snapshot.controlsCarID != nil {
+                VehicleControls(snapshot: snapshot, fleet: fleet)
             }
-            .buttonStyle(.plain)
-            .padding(.vertical, 7)
+            if signedIn { TripMapView(trip: nil) }
+            if let trip = snapshot.trips?.first {
+                NavigationLink { HistoryDetail(snapshot: snapshot, entry: .trip(trip)) } label: {
+                    VehicleRow(title: "Last trip", symbol: "road.lanes", detail: snapshot.tripDistance(trip))
+                }
+                .accessibilityLabel("Last trip")
+                .accessibilityValue(snapshot.tripDistance(trip) ?? "")
+                .accessibilityIdentifier("last-trip")
+            }
+            if let charge = snapshot.charges?.first {
+                NavigationLink { HistoryDetail(snapshot: snapshot, entry: .charge(charge)) } label: {
+                    VehicleRow(title: "Last charge", symbol: "bolt.fill", detail: quantity(charge.kWh, unit: "kWh"))
+                }
+                .accessibilityLabel("Last charge")
+                .accessibilityValue(quantity(charge.kWh, unit: "kWh"))
+                .accessibilityIdentifier("last-charge")
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var vehicleHeader: some View {
+        HStack(spacing: 10) {
+            let title = store.isDemo ? "Model Y" : "My Tesla"
+            if typeSize.isAccessibilitySize {
+                Text(store.isDemo ? "Demo data" : title).font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(title).font(.title.bold())
+                        if store.isDemo { Text("Demo data").font(.caption).foregroundStyle(Color.detailText) }
+                    }
+                    Text(store.isDemo ? "Demo data" : title).font(.title2.bold())
+                }
+                .accessibilityAddTraits(.isHeader)
+            }
+            Spacer(minLength: 0)
+            settingsButton
+            refreshButton
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .buttonStyle(.plain)
+        .font(.title3)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
+    }
+
+    private var settingsButton: some View {
+        Button { settings = true } label: {
+            Image(systemName: "gearshape").frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+        }
+        .accessibilityLabel("Settings")
+        .disabled(store.busy || store.fleet?.busy == true)
+    }
+
+    @ViewBuilder private var refreshButton: some View {
+        if store.isDemo {
+            Button("Done") { store.disconnect() }
+                .font(.body.weight(.medium)).frame(minWidth: 44, minHeight: 44)
+        } else if store.busy {
+            ProgressView().accessibilityLabel("Refreshing").frame(width: 44, height: 44)
+        } else {
+            Button { Task { await store.refresh(interactive: true) } } label: {
+                Image(systemName: "arrow.clockwise").frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+            }
+            .accessibilityLabel("Refresh")
         }
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Button("Settings", systemImage: "gearshape") { settings = true }
-                .disabled(store.busy || store.fleet?.busy == true)
-        }
-        if store.isDemo {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { store.disconnect() }
-            }
-        } else {
-            ToolbarItem(placement: .topBarTrailing) {
-                if store.busy { ProgressView().accessibilityLabel("Refreshing") }
-                else {
-                    Button("Refresh", systemImage: "arrow.clockwise") {
-                        Task { await store.refresh(interactive: true) }
-                    }
-                }
-            }
-        }
+        ToolbarItem(placement: .topBarLeading) { settingsButton }
+        ToolbarItem(placement: .topBarTrailing) { refreshButton }
     }
 
     private var welcome: some View {

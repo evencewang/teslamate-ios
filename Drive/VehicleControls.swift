@@ -1,24 +1,107 @@
 import SwiftUI
 import AuthenticationServices
 
+private enum Shortcut: String, Identifiable, CaseIterable {
+    case locks = "Locks", climate = "Climate", charging = "Charging", trunks = "Trunks"
+    var id: Self { self }
+
+    func icon(for status: VehicleStatus) -> String {
+        switch self {
+        case .locks: status.locked.map { $0 ? "lock.fill" : "lock.open.fill" } ?? "lock"
+        case .climate: status.climateOn == true ? "fanblades.fill" : "fanblades"
+        case .charging: status.state == "charging" ? "bolt.fill" : "bolt"
+        case .trunks:
+            status.trunkOpen == true ? "car.side.rear.open" : status.frunkOpen == true ? "car.side.front.open" : "car.side"
+        }
+    }
+
+    func value(for status: VehicleStatus) -> String {
+        switch self {
+        case .locks: return status.locked.map { $0 ? "Locked" : "Unlocked" } ?? "Unknown"
+        case .climate: return status.climateOn.map { $0 ? "On" : "Off" } ?? "Unknown"
+        case .charging:
+            if status.state == "charging" { return "Charging" }
+            return status.pluggedIn.map { $0 ? "Plugged in" : "Unplugged" } ?? "Unknown"
+        case .trunks:
+            let front = status.frunkOpen.map { $0 ? "open" : "closed" } ?? "unknown"
+            let rear = status.trunkOpen.map { $0 ? "open" : "closed" } ?? "unknown"
+            return "Frunk \(front), trunk \(rear)"
+        }
+    }
+
+    func color(for status: VehicleStatus) -> Color {
+        switch self {
+        case .locks: status.locked == false ? .vehicleWarning : .primary
+        case .climate: status.climateOn == true ? .accentColor : .primary
+        case .charging: status.state == "charging" ? .charging : .primary
+        case .trunks: status.frunkOpen == true || status.trunkOpen == true ? .vehicleWarning : .primary
+        }
+    }
+}
+
 struct VehicleControls: View {
     let snapshot: Snapshot
     let fleet: FleetStore
+    @Environment(\.dynamicTypeSize) private var size
+    @State private var shortcut: Shortcut?
 
     var body: some View {
+        let status = snapshot.lastKnown
+        let layout = size >= .xxLarge ? AnyLayout(VStackLayout(spacing: 0))
+                                      : AnyLayout(HStackLayout(spacing: 0))
+        layout {
+            ForEach(Shortcut.allCases) { item in
+                Button { shortcut = item } label: {
+                    let label = Label {
+                        Text(item.rawValue)
+                    } icon: {
+                        Image(systemName: item.icon(for: status))
+                            .overlay(alignment: .bottomTrailing) {
+                                if item == .locks && status.locked == nil {
+                                    Image(systemName: "questionmark.circle.fill")
+                                        .font(.caption.bold()).background(Color.driveCanvas, in: Circle())
+                                        .offset(x: 5, y: 3)
+                                }
+                            }
+                    }
+                    if size >= .xxLarge {
+                        label.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true).contentShape(.rect)
+                    } else {
+                        label.labelStyle(.iconOnly).font(.system(size: 24, weight: .regular))
+                            .frame(maxWidth: .infinity, minHeight: 60).contentShape(.rect)
+                    }
+                }
+                .foregroundStyle(item.color(for: status))
+                .accessibilityLabel(item.rawValue)
+                .accessibilityValue("Last known. " + item.value(for: status))
+                .accessibilityHint("Opens controls. No command is sent.")
+                .accessibilityIdentifier("quick-" + item.rawValue.lowercased())
+            }
+        }
+        .padding(.vertical, 4)
+        .disabled(fleet.busy || fleet.unconfirmed)
+        .sheet(item: $shortcut) { item in
+            NavigationStack {
+                ControlsPage(snapshot: snapshot, fleet: fleet, shortcut: item)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { shortcut = nil }.disabled(fleet.busy)
+                        }
+                    }
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            .interactiveDismissDisabled(fleet.busy)
+            .coveredWhenInactive()
+        }
+
         NavigationLink {
             ControlsPage(snapshot: snapshot, fleet: fleet)
         } label: {
-            QuickActionLabel(title: "Controls", symbol: "slider.horizontal.3")
-                .overlay(alignment: .topTrailing) {
-                    if fleet.busy {
-                        ProgressView().controlSize(.small)
-                    } else if fleet.unconfirmed {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    }
-                }
+            VehicleRow(title: "Controls", symbol: "car.fill",
+                       detail: fleet.busy ? "In progress" : fleet.unconfirmed ? "Check command" : nil)
         }
-        .buttonStyle(.plain)
         .accessibilityLabel("Vehicle controls")
         .accessibilityValue(fleet.busy ? "In progress" : fleet.unconfirmed ? "Command unconfirmed" : "")
         .accessibilityIdentifier("vehicle-controls")
@@ -63,14 +146,12 @@ struct VehicleStatusStrip: View {
     let status: VehicleStatus
     let compact: Bool
     @Environment(\.dynamicTypeSize) private var size
-    @Environment(\.colorScheme) private var scheme
 
     private var stacked: Bool { size >= .xxLarge }
-    private var warning: Color { scheme == .dark ? .orange : Color(red: 0.60, green: 0.26, blue: 0.02) }
 
     var body: some View {
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
-                             : AnyLayout(HStackLayout(alignment: .center, spacing: compact ? 14 : 6))
+                             : AnyLayout(HStackLayout(alignment: .center, spacing: compact ? 14 : 16))
         VStack(spacing: 7) {
             layout {
                 if compact {
@@ -101,9 +182,9 @@ struct VehicleStatusStrip: View {
                     }
                 }
                 .multilineTextAlignment(.leading)
-                .font(.footnote.weight(.medium)).foregroundStyle(warning)
+                .font(.footnote.weight(.medium)).foregroundStyle(Color.vehicleWarning)
                 .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                .background(warning.opacity(0.09), in: .rect(cornerRadius: 12))
+                .background(Color.vehicleWarning.opacity(0.09), in: .rect(cornerRadius: 12))
                 .padding(.top, 4)
             }
         }
@@ -124,21 +205,22 @@ struct VehicleStatusStrip: View {
     }
 
     private func item(_ title: String, _ value: String, _ icon: String, alert: Bool = false) -> some View {
-        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
-            : stacked || compact ? AnyLayout(HStackLayout(spacing: 5)) : AnyLayout(VStackLayout(spacing: 5))
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                                              : AnyLayout(HStackLayout(spacing: 6))
         return layout {
-            if compact && !stacked {
-                Image(systemName: icon).foregroundStyle(alert ? warning : Color.detailText)
+            if stacked {
+                Label(title, systemImage: icon).font(.subheadline).foregroundStyle(Color.detailText)
+                if !size.isAccessibilitySize { Spacer(minLength: 4) }
             } else {
-                Label(title, systemImage: icon).font(.caption).foregroundStyle(Color.detailText)
-                if stacked && !size.isAccessibilitySize { Spacer(minLength: 4) }
+                Image(systemName: icon).foregroundStyle(alert ? Color.vehicleWarning : Color.detailText)
             }
-            Text(compact && !stacked && (title == "Windows" || value == "Unknown")
+            Text(!stacked && (title == "Windows" || value == "Unknown")
                  ? "\(title) \(value.lowercased())" : value)
-                .font(compact ? .footnote.weight(.medium) : .headline)
-                .foregroundStyle(alert ? warning : value == "Unknown" ? Color.detailText : Color.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(alert ? Color.vehicleWarning : value == "Unknown" ? Color.detailText : Color.primary)
         }
-        .frame(maxWidth: compact && !stacked ? nil : .infinity, alignment: stacked ? .leading : .center)
+        .font(compact ? .footnote.weight(.medium) : .subheadline.weight(.medium))
+        .frame(maxWidth: stacked ? .infinity : nil, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(value)
@@ -148,10 +230,12 @@ struct VehicleStatusStrip: View {
 }
 
 private struct ControlsPage: View {
+    let shortcut: Shortcut?
     let snapshot: Snapshot
     let fleet: FleetStore
     @Environment(DriveStore.self) private var store
     @Environment(\.scenePhase) private var phase
+    @Environment(\.verticalSizeClass) private var heightClass
     @Environment(\.webAuthenticationSession) private var browser
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var size
@@ -184,7 +268,8 @@ private struct ControlsPage: View {
         }
     }
 
-    init(snapshot: Snapshot, fleet: FleetStore) {
+    init(snapshot: Snapshot, fleet: FleetStore, shortcut: Shortcut? = nil) {
+        self.shortcut = shortcut
         self.snapshot = snapshot
         self.fleet = fleet
         let recorded = snapshot.vehicle?.chargeLimit ?? 80
@@ -219,10 +304,11 @@ private struct ControlsPage: View {
                             VStack(spacing: 8) {
                                 VehicleStatusStrip(status: reading.lastKnown, compact: false)
                                 TimelineView(.periodic(from: .now, by: 30)) { context in
-                                    Label(statusNote(at: context.date), systemImage: "clock")
+                                    Text(statusNote(at: context.date))
                                         .font(.footnote).foregroundStyle(Color.detailText)
-                                        .frame(maxWidth: .infinity, alignment: size.isAccessibilitySize ? .leading : .center)
                                         .fixedSize(horizontal: false, vertical: true)
+                                        .multilineTextAlignment(size.isAccessibilitySize ? .leading : .center)
+                                        .frame(maxWidth: .infinity, alignment: size.isAccessibilitySize ? .leading : .center)
                                 }
                             }
                             .padding(.vertical, 8)
@@ -239,7 +325,11 @@ private struct ControlsPage: View {
                             if wakeNearStatus && !fleet.waitingForWake {
                                 wakeButton(onHold: wakeOnHold).disabled(waiting)
                             }
-                            controls.disabled(waiting)
+                            if let shortcut {
+                                focusedControls(shortcut).disabled(waiting)
+                            } else {
+                                controls.disabled(waiting)
+                            }
                         } else {
                             car.frame(height: 290).padding(.vertical, 16)
                             Button("Connect Tesla", systemImage: "link") {
@@ -256,15 +346,17 @@ private struct ControlsPage: View {
                                 .multilineTextAlignment(.center)
                         }
                     }
-                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    .padding(.horizontal, 20).padding(.vertical, 12)
+                    .frame(maxWidth: heightClass == .compact ? 920 : 600)
                     .frame(maxWidth: .infinity)
                 }
-                .background(Color(uiColor: .systemGroupedBackground))
+                .background(Color.driveCanvas.ignoresSafeArea())
                 .disabled(fleet.busy || submitting || fleet.unconfirmed)
                 feedback(waiting: waiting, wakeOnHold: wakeOnHold)
             }
         }
-        .navigationTitle("Controls").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(shortcut?.rawValue ?? "Controls").navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             if !fleet.isDemo {
@@ -323,17 +415,6 @@ private struct ControlsPage: View {
                 await store.refreshControls(for: fleet)
             }
         }
-        .task(id: fleet.sentAt) {
-            guard let sent = fleet.sentAt else { return }
-            let checks = fleet.waitingForWake ? [8, 20, 40, 58] : [3, 15]
-            for seconds in checks {
-                let delay = sent.addingTimeInterval(Double(seconds)).timeIntervalSinceNow
-                guard delay > 0 else { continue }
-                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-                guard phase == .active, fleet.sentAt == sent else { return }
-                await store.refreshControls(for: fleet)
-            }
-        }
         .onDisappear {
             pending?.cancel()
             review = nil
@@ -381,9 +462,10 @@ private struct ControlsPage: View {
     private func wakeButton(onHold: Bool) -> some View {
         Button(action: reviewWake) {
             Label(onHold ? "Wait to wake again" : "Wake vehicle", systemImage: onHold ? "clock" : "sunrise.fill")
-                .font(.subheadline.weight(.semibold))
+                .font(.subheadline.weight(.semibold)).tint(.primary)
                 .padding(.horizontal, 18).frame(minHeight: 46)
-                .background(Color.accentColor.opacity(0.11), in: .rect(cornerRadius: 14))
+                .foregroundStyle(.primary)
+                .background(Color.primary.opacity(0.08), in: .rect(cornerRadius: 9))
                 .contentShape(.rect)
         }
         .disabled(onHold || fleet.busy || submitting || fleet.unconfirmed || reading == nil)
@@ -402,12 +484,11 @@ private struct ControlsPage: View {
     }
 
     private var car: some View {
-        Image("DriveTop").resizable().scaledToFit().accessibilityHidden(true)
+        Image("DriveTop").resizable().scaledToFit().allowsHitTesting(false).accessibilityHidden(true)
     }
 
     @ViewBuilder private var phoneSetup: some View {
-        car.frame(height: size.isAccessibilitySize ? 160 : 240)
-            .padding(.vertical, 12)
+        car.frame(height: size.isAccessibilitySize ? 160 : 240).padding(.vertical, 12)
         if fleet.needsSetup {
             Button("Set up this iPhone", systemImage: "faceid") {
                 begin { await fleet.setupPhone() }
@@ -448,22 +529,106 @@ private struct ControlsPage: View {
         }
     }
 
-    @ViewBuilder private var controls: some View {
-        if size.isAccessibilitySize {
-            car.frame(height: 180)
-            compartments
-            sides
-        } else {
-            ZStack {
-                car
-                compartments.padding(.vertical, 18)
-                sides.padding(.vertical, 14)
+    @ViewBuilder private func focusedControls(_ shortcut: Shortcut) -> some View {
+        switch shortcut {
+        case .climate:
+            if !size.isAccessibilitySize {
+                Image("DriveCabin").resizable().scaledToFit()
+                    .scaleEffect(1.32)
+                    .frame(maxWidth: .infinity)
+                    .containerRelativeFrame(.vertical) { height, _ in min(430, height * 0.52) }
+                    .clipped()
+                    .allowsHitTesting(false)
+                    .mask(LinearGradient(stops: [
+                        .init(color: .clear, location: 0), .init(color: .black, location: 0.10),
+                        .init(color: .black, location: 0.82), .init(color: .clear, location: 1)
+                    ], startPoint: .top, endPoint: .bottom))
+                    .accessibilityHidden(true)
             }
-            .aspectRatio(1, contentMode: .fit)
-            .frame(maxWidth: 420)
+            if let vehicle = reading?.vehicle {
+                let inside = vehicle.insideC.map { "Cabin " + snapshot.temperature($0) }
+                let outside = vehicle.outsideC.map { "Outside " + snapshot.temperature($0) }
+                if inside != nil || outside != nil {
+                    Text([inside, outside].compactMap { $0 }.joined(separator: "  ·  "))
+                        .font(.subheadline.weight(.medium)).foregroundStyle(Color.detailText)
+                        .monospacedDigit().multilineTextAlignment(.center)
+                }
+            }
+            adjustment(climate: true)
+        case .charging:
+            if !size.isAccessibilitySize {
+                Image("DriveCar").resizable().scaledToFit().frame(maxWidth: 310)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            if let reading {
+                ChargeProgress(snapshot: reading)
+                if reading.lastKnown.state == "charging", reading.state == "charging", let finish = reading.vehicle?.finishAt {
+                    Text("Expected finish \(finish.formatted(Date.FormatStyle(timeZone: reading.timeZone).hour().minute()))")
+                        .font(.subheadline).foregroundStyle(Color.detailText)
+                }
+            }
+            adjustment(climate: false)
+        case .locks, .trunks:
+            if !size.isAccessibilitySize, heightClass != .compact {
+                car.containerRelativeFrame(.vertical) { height, _ in min(420, height * 0.53) }
+            }
+            let layout = size >= .xxLarge ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                if shortcut == .locks { locks } else { compartments }
+            }
+            .padding(.vertical, 18)
         }
-        adjustment(climate: true)
-        adjustment(climate: false)
+    }
+
+    @ViewBuilder private var diagram: some View {
+        if size >= .xxLarge {
+            car.frame(height: 184)
+            VStack(spacing: 4) {
+                locks
+                compartments
+                windows
+                signals
+            }
+        } else {
+            VStack(spacing: 0) {
+                frunk
+                HStack(alignment: .center, spacing: 0) {
+                    VStack(spacing: 0) {
+                        lock
+                        Spacer(minLength: 4)
+                        vent
+                        Spacer(minLength: 4)
+                        flash
+                    }
+                    car.layoutPriority(1)
+                    VStack(spacing: 0) {
+                        unlock
+                        Spacer(minLength: 4)
+                        close
+                        Spacer(minLength: 4)
+                        honk
+                    }
+                }
+                .frame(maxWidth: 430)
+                .frame(height: heightClass == .compact ? 228 : 312)
+                trunk
+            }
+        }
+    }
+
+    @ViewBuilder private var controls: some View {
+        let wide = heightClass == .compact && size < .xxLarge
+        let layout = wide ? AnyLayout(HStackLayout(spacing: 36)) : AnyLayout(VStackLayout(spacing: 16))
+        layout {
+            diagram
+            VStack(spacing: 16) {
+                if !wide { Divider() }
+                adjustment(climate: true)
+                Divider()
+                adjustment(climate: false)
+            }
+            .frame(maxWidth: .infinity)
+        }
         Button { showHelp = true } label: {
             Label("How controls work", systemImage: "info.circle")
                 .font(.subheadline)
@@ -498,59 +663,39 @@ private struct ControlsPage: View {
         }
     }
 
-    private var compartments: some View {
-        VStack(spacing: 8) {
-            carButton("frunk", "Frunk", "car.side.front.open", "Open frunk")
-            Spacer(minLength: 0)
-            carButton("trunk", "Trunk", "car.side.rear.open", "Open or close rear trunk")
-        }
-    }
+    private var frunk: some View { carButton("frunk", "Frunk", "car.side.front.open", "Open frunk") }
+    private var trunk: some View { carButton("trunk", "Trunk", "car.side.rear.open", "Open or close rear trunk") }
+    private var lock: some View { carButton("lock", "Lock", "lock", "Lock doors") }
+    private var unlock: some View { carButton("unlock", "Unlock", "lock.open", "Unlock doors") }
+    private var vent: some View { carButton("ventWindows", "Vent windows", "arrow.down.to.line", "Vent windows") }
+    private var close: some View { carButton("closeWindows", "Close windows", "arrow.up.to.line", "Close windows") }
+    private var flash: some View { carButton("flashLights", "Flash", "headlight.high.beam", "Flash lights") }
+    private var honk: some View { carButton("honk", "Honk", "speaker.wave.2", "Honk horn") }
 
-    private var sides: some View {
-        let row = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 0))
-        return VStack(spacing: 8) {
-            row {
-                carButton("lock", "Lock", "lock.fill", "Lock doors")
-                Spacer(minLength: 0)
-                carButton("unlock", "Unlock", "lock.open.fill", "Unlock doors")
-            }
-            Spacer(minLength: 0)
-            row {
-                carButton("ventWindows", "Vent windows", "arrow.down.to.line", "Vent windows")
-                Spacer(minLength: 0)
-                carButton("closeWindows", "Close windows", "arrow.up.to.line", "Close windows")
-            }
-            Spacer(minLength: 0)
-            row {
-                carButton("flashLights", "Flash", "headlight.high.beam", "Flash lights")
-                Spacer(minLength: 0)
-                carButton("honk", "Honk", "speaker.wave.2.fill", "Honk horn")
-            }
-        }
-    }
+    @ViewBuilder private var locks: some View { lock; unlock }
+    @ViewBuilder private var compartments: some View { frunk; trunk }
+    @ViewBuilder private var windows: some View { vent; close }
+    @ViewBuilder private var signals: some View { flash; honk }
 
     private func carButton(_ name: String, _ label: String, _ icon: String, _ title: String) -> some View {
         command(name, title) {
-            if size.isAccessibilitySize {
+            if size >= .xxLarge {
                 Label(label, systemImage: icon)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                    .padding(12)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
-            } else if name == "frunk" || name == "trunk" {
+                    .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                    .padding(.vertical, 4)
+            } else if shortcut == nil && (name == "frunk" || name == "trunk") {
                 Label(label, systemImage: icon)
-                    .font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 12).frame(minHeight: 44)
-                    .background(.regularMaterial, in: .capsule)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 14).frame(minHeight: 48)
             } else {
-                VStack(spacing: 6) {
-                    Image(systemName: icon)
-                        .font(.title3.weight(.medium)).frame(width: 52, height: 52)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .circle)
-                    Text(label).font(.caption.weight(.medium))
+                VStack(spacing: 7) {
+                    Image(systemName: icon).font(.system(size: 25, weight: .regular)).frame(height: 28)
+                    Text(label).font(.caption.weight(.medium)).foregroundStyle(Color.detailText)
                         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(width: 92)
+                .frame(maxWidth: .infinity, minHeight: shortcut == nil ? 72 : 100)
+                .background(Color.primary.opacity(shortcut == nil ? 0 : 0.06), in: .rect(cornerRadius: 12))
             }
         }
     }
@@ -559,7 +704,7 @@ private struct ControlsPage: View {
         guard let reading else { return "Unknown" }
         let status = reading.lastKnown
         if climate {
-            let temperature = reading.vehicle?.insideC.map { snapshot.temperature($0) }
+            let temperature = shortcut == .climate ? nil : reading.vehicle?.insideC.map { snapshot.temperature($0) }
             return [status.climateOn.map { $0 ? "On" : "Off" } ?? "Unknown", temperature].compactMap { $0 }.joined(separator: " · ")
         }
         let power = reading.state == "charging" ? reading.powerKW.map { quantity($0, unit: "kW") } : nil
@@ -579,7 +724,7 @@ private struct ControlsPage: View {
                     Label {
                         Text(climate ? "Climate" : "Charging")
                     } icon: {
-                        Image(systemName: climate ? "fanblades.fill" : "bolt.fill").foregroundStyle(Color.accentColor)
+                        Image(systemName: climate ? "fanblades.fill" : "bolt.fill").foregroundStyle(Color.detailText)
                     }
                     .font(.headline).accessibilityAddTraits(.isHeader)
                     Text(currentSetting(climate: climate))
@@ -598,9 +743,8 @@ private struct ControlsPage: View {
                 }
                 .fixedSize(horizontal: true, vertical: false)
                 .font(.subheadline.weight(.semibold))
-                .background(Color(uiColor: .tertiarySystemFill), in: .rect(cornerRadius: 12))
+                .background(Color.primary.opacity(0.065), in: .rect(cornerRadius: 9))
             }
-            Divider()
             VStack(alignment: .leading, spacing: 3) {
                 Text(climate ? "Target temperature" : "Charge limit")
                     .font(.caption.weight(.medium)).foregroundStyle(Color.detailText).accessibilityHidden(true)
@@ -615,14 +759,13 @@ private struct ControlsPage: View {
                         Text("Set \(newValue)").font(.subheadline.weight(.semibold)).monospacedDigit()
                             .foregroundStyle(Color.accentColor).fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 12).frame(minWidth: 98, minHeight: 44)
-                            .background(Color.accentColor.opacity(0.1), in: .rect(cornerRadius: 12))
+                            .background(Color.accentColor.opacity(0.09), in: .rect(cornerRadius: 9))
                     }
                     .layoutPriority(1)
                 }
             }
         }
-        .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
+        .padding(.vertical, 6)
     }
 
     private func command(_ name: String, _ title: String, _ value: Int = 0,

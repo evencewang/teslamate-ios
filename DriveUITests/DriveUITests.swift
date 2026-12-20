@@ -274,6 +274,7 @@ import XCTest
             XCTAssertTrue(entry.waitForExistence(timeout: 8))
             let open = example == "open"
             XCTAssertEqual(app.descendants(matching: .any)["status-locks"].value as? String, open ? "Unlocked" : "Unknown")
+            XCTAssertEqual(app.buttons["quick-locks"].value as? String, open ? "Last known. Unlocked" : "Last known. Unknown")
             entry.tap()
             XCTAssertTrue(app.navigationBars["Controls"].waitForExistence(timeout: 5))
             let status = app.descendants(matching: .any)["status-vehicle"]
@@ -284,6 +285,63 @@ import XCTest
             XCTAssertFalse(app.alerts.firstMatch.exists)
             try app.performAccessibilityAudit(for: [.hitRegion, .textClipped, .sufficientElementDescription, .trait])
         }
+    }
+
+    func testOverviewControlsOpenOnlyTheSelectedGroupAndRequireReview() throws {
+        launch("trips")
+        for (name, action, title) in [
+            ("Locks", "unlock", "Unlock doors?"),
+            ("Climate", "climateOn", "Start climate?"),
+            ("Charging", "chargeStop", "Stop charging?"),
+            ("Trunks", "frunk", "Open frunk?")
+        ] {
+            let entry = app.buttons["quick-" + name.lowercased()]
+            XCTAssertTrue(entry.waitForExistence(timeout: 6))
+            XCTAssertEqual(entry.label, name)
+            XCTAssertGreaterThanOrEqual(entry.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(entry.frame.width, 44)
+            entry.tap()
+            let bar = app.navigationBars[name]
+            XCTAssertTrue(bar.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+            XCTAssertFalse(app.buttons["fleet-honk"].exists)
+            let panel = app.scrollViews.containing(.button, identifier: "fleet-" + action).firstMatch
+            XCTAssertEqual(panel.staticTexts["status-locks"].value as? String, "Locked")
+            let command = panel.buttons["fleet-" + action]
+            XCTAssertTrue(command.isHittable)
+            command.tap()
+            XCTAssertTrue(app.alerts[title].waitForExistence(timeout: 4))
+            app.alerts.buttons["Cancel"].tap()
+            XCTAssertFalse(app.staticTexts["Simulated. No command sent."].exists)
+            bar.buttons["Done"].tap()
+            XCTAssertTrue(bar.waitForNonExistence(timeout: 4))
+        }
+    }
+
+    func testClimateArtworkLeavesTheWakeButtonAndSliderTouchable() throws {
+        launch("asleep")
+        let climate = app.buttons["quick-climate"]
+        XCTAssertTrue(climate.waitForExistence(timeout: 6))
+        climate.tap()
+        let bar = app.navigationBars["Climate"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        let wake = app.buttons["fleet-wake"]
+        XCTAssertTrue(wake.isHittable)
+        wake.tap()
+        XCTAssertTrue(app.alerts["Wake vehicle?"].waitForExistence(timeout: 4))
+        app.alerts.buttons["Cancel"].tap()
+        let target = app.sliders["fleet-temperature-stepper"]
+        if !target.isHittable { app.swipeUp() }
+        target.adjust(toNormalizedSliderPosition: 0.72)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        let degrees = try XCTUnwrap(target.value as? String)
+        let set = app.buttons["fleet-temperature"]
+        XCTAssertEqual(set.label, "Set temperature to \(degrees)")
+        set.tap()
+        XCTAssertTrue(app.alerts["Set temperature to \(degrees)?"].waitForExistence(timeout: 4))
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertFalse(app.staticTexts["Simulated. No command sent."].exists)
+        bar.buttons["Done"].tap()
     }
 
     func testWakeButtonIsExplicitAndKeepsTheLastKnownReading() throws {

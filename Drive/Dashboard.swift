@@ -2,144 +2,127 @@ import SwiftUI
 
 extension Color {
     static let detailText = Color.primary.opacity(0.68)
+    static let driveCanvas = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark ? UIColor(white: 0.093, alpha: 1) : UIColor(white: 0.985, alpha: 1)
+    })
+    static let vehicleWarning = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark ? .systemOrange : UIColor(red: 0.60, green: 0.26, blue: 0.02, alpha: 1)
+    })
+    static let charging = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark ? UIColor(red: 0.36, green: 0.84, blue: 0.52, alpha: 1)
+                                         : UIColor(red: 0.05, green: 0.43, blue: 0.23, alpha: 1)
+    })
 }
 
 struct Dashboard: View {
     let snapshot: Snapshot
     let checkedAt: Date
-    @ScaledMetric(relativeTo: .largeTitle) private var readout = 42.0
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.verticalSizeClass) private var heightClass
     @State private var showTimestamps = false
 
+    private var charging: Bool { snapshot.lastKnown.state == "charging" }
+
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
+            if snapshot.battery != nil || snapshot.rangeKm != nil {
+                let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                                                      : AnyLayout(HStackLayout(spacing: 12))
+                layout {
+                    battery
+                    if !size.isAccessibilitySize { Divider().frame(height: 15) }
+                    range
+                }
+                .font(.headline).monospacedDigit()
+            } else {
+                Text("No battery reading yet.").foregroundStyle(Color.detailText)
+            }
             TimelineView(.periodic(from: .now, by: 60)) { context in
                 ViewThatFits(in: .horizontal) {
-                    HStack { state.fixedSize(); Spacer(); timestamps(at: context.date).fixedSize() }
+                    HStack(spacing: 8) {
+                        state.fixedSize()
+                        Spacer(minLength: 0)
+                        timestamps(at: context.date).fixedSize()
+                    }
                     VStack(alignment: .leading, spacing: 0) { state; timestamps(at: context.date) }
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
 
-            if snapshot.battery != nil || snapshot.rangeKm != nil {
-                ViewThatFits(in: .horizontal) {
-                    if !size.isAccessibilitySize {
-                        HStack(alignment: .firstTextBaseline, spacing: 14) {
-                            battery.fixedSize()
-                            Spacer(minLength: 0)
-                            range.fixedSize()
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 12) { battery; range }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .monospacedDigit()
-            } else {
-                Text("No battery reading yet.").foregroundStyle(Color.detailText)
-            }
-            chargeMeter
-            chargingDetails
             Image("DriveCar")
                 .resizable().scaledToFit()
-                .frame(maxWidth: 440)
+                .frame(maxWidth: heightClass == .compact ? 240 : 360)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity)
                 .accessibilityHidden(true)
+
+            if charging && snapshot.state == "charging" { ChargeProgress(snapshot: snapshot) }
             let status = snapshot.lastKnown
             if snapshot.status != nil || status.locked != nil || status.windowsOpen != nil || snapshot.controlsCarID != nil {
-                VehicleStatusStrip(status: status, compact: true)
+                VehicleStatusStrip(status: status, compact: true).padding(.vertical, 6)
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var state: some View {
-        let (title, symbol) = switch snapshot.lastKnown.state {
-        case "asleep": ("Asleep", "moon.fill")
-        case "suspended", "falling asleep": ("Falling asleep", "moon")
-        case "online": ("Awake", "car.fill")
-        case "offline": ("Vehicle offline", "wifi.slash")
-        case "driving": ("Driving", "road.lanes")
-        case "charging": ("Charging", "bolt.fill")
-        case "updating": ("Updating", "arrow.down.circle")
-        default: ("Status unavailable", "questionmark.circle")
+        let status = snapshot.lastKnown
+        let title = switch status.state {
+        case "asleep": "Asleep"
+        case "suspended", "falling asleep": "Falling asleep"
+        case "online": "Awake"
+        case "offline": "Vehicle offline"
+        case "driving": "Driving"
+        case "charging": "Charging"
+        case "updating": "Updating"
+        default: "Status unavailable"
         }
-        return Label {
-            Text(title)
-        } icon: {
-            Image(systemName: symbol).foregroundStyle(Color.accentColor)
-        }
-        .font(.headline)
-    }
-
-    @ViewBuilder private var chargingDetails: some View {
-        let isCharging = snapshot.state == "charging" && snapshot.lastKnown.state == "charging"
-        if isCharging || snapshot.vehicle?.chargeLimit != nil {
-            let power = isCharging ? snapshot.powerKW.map { quantity($0, unit: "kW") } : nil
-            let added = isCharging ? snapshot.addedKWh.map { "+" + quantity($0, unit: "kWh") } : nil
-            let layout = size >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout())
-            layout {
-                if power != nil || added != nil {
-                    Text([power, added].compactMap { $0 }.joined(separator: "  ·  "))
-                }
-                if size < .xxLarge { Spacer(minLength: 0) }
-                if let limit = snapshot.vehicle?.chargeLimit {
-                    Text("Limit \(limit)%").foregroundStyle(Color.detailText)
-                }
-            }
+        let active = charging && snapshot.state == "charging"
+        let power = active ? snapshot.powerKW.map { quantity($0, unit: "kW") } : nil
+        let plugged = !charging && status.pluggedIn == true ? "Plugged in" : nil
+        let limit = !active ? snapshot.vehicle?.chargeLimit.map { "Limit \($0)%" } : nil
+        return Text([title, power, plugged, limit].compactMap { $0 }.joined(separator: " · "))
             .font(.subheadline.weight(.medium)).monospacedDigit()
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
+            .foregroundStyle(charging ? Color.charging : Color.detailText)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var battery: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(snapshot.battery.map(String.init) ?? "—")
-                    .font(.system(size: readout, weight: .semibold))
-                if snapshot.battery != nil {
-                    Text("%").font(.title2.weight(.semibold))
+        HStack(spacing: 8) {
+            if let level = snapshot.battery {
+                HStack(spacing: 2) {
+                    GeometryReader { box in
+                        RoundedRectangle(cornerRadius: 2.5)
+                            .fill(Color.primary.opacity(0.18))
+                            .overlay(alignment: .leading) {
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(charging ? Color.charging : Color.primary.opacity(0.8))
+                                    .frame(width: box.size.width * CGFloat(level) / 100)
+                            }
+                    }
+                    .frame(width: 29, height: 14)
+                    Capsule().fill(Color.secondary).frame(width: 2.5, height: 6)
                 }
+                .environment(\.layoutDirection, .leftToRight)
+                Text("\(level)%")
+            } else {
+                Text("Battery —")
             }
-            Text("Battery").font(.subheadline).foregroundStyle(Color.detailText)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Battery")
         .accessibilityValue(snapshot.battery.map { "\($0) percent" } ?? "Unavailable")
     }
 
-    @ViewBuilder private var chargeMeter: some View {
-        if let level = snapshot.battery {
-            GeometryReader { box in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.11))
-                    Capsule().fill(Color.accentColor)
-                        .frame(width: box.size.width * CGFloat(level) / 100)
-                    if let limit = snapshot.vehicle?.chargeLimit, (1...99).contains(limit) {
-                        Capsule().fill(.primary).frame(width: 2, height: 12)
-                            .offset(x: (box.size.width - 2) * CGFloat(limit) / 100)
-                    }
-                }
-                .frame(height: 7)
-            }
-            .frame(height: 7)
-            .padding(.vertical, 3)
-            .environment(\.layoutDirection, .leftToRight)
-            .accessibilityHidden(true)
-        }
-    }
-
     private var range: some View {
         let title = (snapshot.rangeKind ?? "Rated") + " range"
         let distance = snapshot.distance(snapshot.rangeKm)
-        return VStack(alignment: size.isAccessibilitySize ? .leading : .trailing, spacing: 1) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(distance?.formatted(.number.precision(.fractionLength(0))) ?? "—")
-                    .font(.system(size: readout, weight: .semibold))
-                if distance != nil {
-                    Text(snapshot.unit).font(.title2.weight(.semibold))
-                }
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(quantity(distance, unit: snapshot.unit, precision: 0))
+            if distance != nil {
+                Text((snapshot.rangeKind ?? "Rated").lowercased()).font(.subheadline).foregroundStyle(Color.detailText)
             }
-            .lineLimit(1).minimumScaleFactor(0.55)
-            Text(title).font(.subheadline).foregroundStyle(Color.detailText)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
@@ -193,6 +176,46 @@ struct Dashboard: View {
     }
 }
 
+struct ChargeProgress: View {
+    let snapshot: Snapshot
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        let active = snapshot.lastKnown.state == "charging" && snapshot.state == "charging"
+        let added = active ? snapshot.addedKWh.map { "+" + quantity($0, unit: "kWh") } : nil
+        let limit = snapshot.vehicle?.chargeLimit.map { "Limit \($0)%" }
+        if added != nil || limit != nil {
+            VStack(spacing: 9) {
+                if let level = snapshot.battery {
+                    GeometryReader { bar in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.11))
+                            Capsule().fill(active ? Color.charging : Color.primary.opacity(0.75)).frame(width: bar.size.width * CGFloat(level) / 100)
+                            if let stop = snapshot.vehicle?.chargeLimit, (1...99).contains(stop) {
+                                Capsule().frame(width: 2, height: 9)
+                                    .offset(x: (bar.size.width - 2) * CGFloat(stop) / 100)
+                            }
+                        }
+                        .frame(height: 4)
+                    }
+                    .frame(height: 4)
+                    .environment(\.layoutDirection, .leftToRight)
+                    .accessibilityHidden(true)
+                }
+                let layout = size >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout())
+                layout {
+                    if let added { Text(added) }
+                    if size < .xxLarge { Spacer(minLength: 4) }
+                    if let limit { Text(limit) }
+                }
+                .font(.footnote.weight(.medium)).foregroundStyle(Color.detailText).monospacedDigit()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, 10)
+        }
+    }
+}
+
 struct WeekSummary: View {
     let snapshot: Snapshot
     let openTrips: () -> Void
@@ -201,8 +224,9 @@ struct WeekSummary: View {
 
     var body: some View {
         if let week = snapshot.week, !week.isEmpty {
-            let layout = size >= .xxLarge ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+            let layout = size >= .xxLarge ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 26))
             VStack(alignment: .leading, spacing: 10) {
+                Divider().padding(.bottom, 8)
                 Text("Last 7 days").font(.headline).accessibilityAddTraits(.isHeader)
                 layout {
                     Button(action: openTrips) {
@@ -226,7 +250,7 @@ struct WeekSummary: View {
         let peak = values.max() ?? 0
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: icon).foregroundStyle(Color.accentColor)
+                Image(systemName: icon).foregroundStyle(unit == "kWh" ? Color.charging : Color.accentColor)
                 Text(label)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.forward").font(.caption2.weight(.semibold))
@@ -238,8 +262,8 @@ struct WeekSummary: View {
                 ForEach(days.indices, id: \.self) { index in
                     if let value = days[index] {
                         let height = peak > 0 ? 32 * value / peak : 0
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(Color.accentColor.opacity(value == 0 ? 0.22 : 0.85))
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill((unit == "kWh" ? Color.charging : Color.accentColor).opacity(value == 0 ? 0.22 : 0.85))
                             .frame(height: max(2, height))
                     } else {
                         Image(systemName: "questionmark").font(.caption2).frame(maxWidth: .infinity)
@@ -248,9 +272,8 @@ struct WeekSummary: View {
             }
             .frame(height: 32, alignment: .bottom)
         }
-        .padding(14)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 16))
         .contentShape(.rect)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)

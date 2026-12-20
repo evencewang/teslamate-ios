@@ -23,7 +23,7 @@ struct TripMapView: View {
                 Button {
                     showing = true
                 } label: {
-                    QuickActionLabel(title: "Location", symbol: "location.fill")
+                    VehicleRow(title: "Location", symbol: "location.fill")
                 }
                 .accessibilityLabel("Vehicle location")
                 .accessibilityIdentifier("vehicle-location")

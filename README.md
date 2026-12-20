@@ -2,12 +2,12 @@
 
 An iPhone dashboard for [TeslaMate](https://docs.teslamate.org/). See battery level, range and charging status at a glance. Standard mode and the history add-on are read-only by default. All vehicle readings come from TeslaMate.
 
-Choose **Try demo** to explore all four tabs with synthetic data. Demo controls simulate actions locally. The car illustrations are fixed artwork. They don't indicate your car's model, paint or current door positions.
+Choose **Try demo** to explore all four tabs with synthetic data. Demo controls simulate actions locally. The car and cabin illustrations are fixed artwork. Use the status labels for the last reported readings. The demo title and red Performance trim are illustrative.
 
 <p>
   <img src="Screenshots/Overview.png" width="23%" alt="Overview with demo battery, range and last-known lock and window readings" />
   <img src="Screenshots/Controls.png" width="23%" alt="Last-known sleep, lock and window status above simulated controls" />
-  <img src="Screenshots/Trip.png" width="23%" alt="An example route with speed and energy readings" />
+  <img src="Screenshots/Climate.png" width="23%" alt="Cabin and outside temperatures with a proposed climate target" />
   <img src="Screenshots/Cost.png" width="23%" alt="A sample charging session with a CAD price" />
 </p>
 
@@ -63,7 +63,11 @@ The [separate command service](Commands/README.md) supports one owner and one ca
 
 **Controls → ••• → Virtual key** opens the same instructions later. The app offers help after a new connection or a key rejection. Opening Controls never sends a test command or checks pairing through Tesla.
 
-Tap the controls around the car for locks, windows, trunks, lights and the horn. Climate and charging show last-known readings above the **Start** and **Stop** controls. The two sliders select a proposed cabin temperature or charge limit. Tap **Set** to review it. Every live command requires a confirmation and fresh Face ID, Touch ID or passcode approval. The server checks your iPhone’s signature for that exact action. Linking and disconnecting require approval too.
+With controls enabled, the four shortcuts below the car open **Locks**, **[Climate](Screenshots/Climate.png)**, **Charging** and **Trunks**. Opening a panel sends no command. **Controls** shows all actions together, including the windows, lights and horn. You can still reach **[Last trip](Screenshots/Trip.png)**, **Last charge** and **Location** from Overview.
+
+The sliders propose a cabin temperature or charge limit. Tap **Set** to review the exact value. Every live action requires confirmation and fresh Face ID, Touch ID or passcode approval. The server checks your iPhone’s signature for that action. Linking and disconnecting also require approval.
+
+Closing a panel after sending a command leaves a short series of TeslaMate refreshes running while the app is in the foreground. These refreshes never contact Fleet or repeat a command.
 
 If the car is asleep, tap **Wake vehicle**, confirm **Wake** and authenticate. The button also appears after a command reports the car is asleep or unreachable. When the last reading says awake, look in **Controls → •••**. Allow [up to a minute to reconnect](https://developer.tesla.com/docs/fleet-api/getting-started/best-practices). Wait for a fresh TeslaMate reading, then start climate or repeat the intended action yourself.
 
