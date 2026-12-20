@@ -1,5 +1,5 @@
+import CryptoKit
 import Foundation
-import LocalAuthentication
 import Observation
 
 struct FleetRequest: Encodable, Sendable {
@@ -10,6 +10,58 @@ struct FleetRequest: Encodable, Sendable {
     var nonce: String?
     var state: String?
     var code: String?
+    var purpose: String?
+    var signature: String?
+
+    // Reconstruct the exact local intent. The server supplies challenge fields, never bytes to sign.
+    func approvalMessage(host: String, challenge: FleetReply) throws -> Data {
+        guard let domain = challenge.domain, let key = challenge.keyID, let expires = challenge.expires,
+              let nonce = challenge.nonce, nonce.wholeMatch(of: /[A-Za-z0-9_-]{43}/) != nil
+        else { throw FleetFailure.unavailable }
+        var digest = "-"
+        if op == "finish" {
+            guard let state, let code else { throw FleetFailure.unavailable }
+            digest = Data(SHA256.hash(data: Data((state + "\0" + code).utf8))).base64EncodedString()
+        }
+        let fields = ["Atrium Drive approval v1", host, domain, key, nonce, String(expires),
+                      String(car), op, action ?? "", String(value ?? 0), digest]
+        return Data(fields.joined(separator: "\n").utf8)
+    }
+
+    fileprivate func approvalReason() throws -> String {
+        switch op {
+        case "start": return "Start Tesla sign-in for vehicle controls."
+        case "finish": return "Authorize Tesla controls on this server."
+        case "disconnect": return "Remove Tesla controls from this server."
+        case "command": break
+        default: throw FleetFailure.unavailable
+        }
+        guard let action, let value else { throw FleetFailure.unavailable }
+        if action == "temperature", (150...280).contains(value), value.isMultiple(of: 5) {
+            let degrees = Measurement(value: Double(value) / 10, unit: UnitTemperature.celsius)
+            let fahrenheit = degrees.converted(to: .fahrenheit)
+            return "Set the cabin to \(quantity(degrees.value, unit: "°C")) (\(quantity(fahrenheit.value, unit: "°F")))."
+        }
+        if action == "chargeLimit", (50...100).contains(value) {
+            return "Set the charge limit to \(value)%."
+        }
+        guard value == 0 else { throw FleetFailure.unavailable }
+        switch action {
+        case "lock": return "Lock the doors."
+        case "unlock": return "Unlock the doors."
+        case "trunk": return "Open or close the rear trunk."
+        case "frunk": return "Open the front trunk."
+        case "ventWindows": return "Vent the windows."
+        case "closeWindows": return "Close the windows."
+        case "flashLights": return "Flash the lights."
+        case "honk": return "Sound the horn."
+        case "climateOn": return "Start cabin climate."
+        case "climateOff": return "Stop cabin climate."
+        case "chargeStart": return "Start charging."
+        case "chargeStop": return "Stop charging."
+        default: throw FleetFailure.unavailable
+        }
+    }
 }
 
 struct FleetReply: Decodable, Sendable {
@@ -17,13 +69,15 @@ struct FleetReply: Decodable, Sendable {
     var requiresPairing: Bool?
     var domain: String?
     var url: String?
+    var keyID: String?
     var nonce: String?
+    var expires: Int?
     var error: String?
     var retryAfter: Int?
 }
 
 enum FleetFailure: Error {
-    case access, unavailable, cancelled, unconfirmed, response(String, Int)
+    case access, unavailable, cancelled, unconfirmed, enrollment, response(String, Int)
 }
 
 extension Reader {
@@ -67,7 +121,6 @@ extension Reader {
         } catch {
             throw call.op == "command" ? FleetFailure.unconfirmed : FleetFailure.unavailable
         }
-        if let error = result.error { throw FleetFailure.response(error, result.retryAfter ?? 0) }
         return result
     }
 }
@@ -108,8 +161,15 @@ final class FleetStore {
     private weak var store: DriveStore?
     let car: Int
     private let host: String?
+    private(set) var domain: String?
+    private let identifier: () async -> String?
+    private let provision: () async throws -> String
+    private let sign: (Data, String) async throws -> Data
     private let post: (Reader, FleetRequest, String) async throws -> FleetReply
     let isDemo: Bool
+    private(set) var phoneID: String?
+    private(set) var deviceReady = false
+    private(set) var needsSetup = false
     private(set) var linked: Bool
     private(set) var requiresPairing = false
     private(set) var pairingURL: URL?
@@ -119,10 +179,16 @@ final class FleetStore {
     private(set) var retryAt: Date?
 
     init(_ store: DriveStore,
+         identifier: @escaping () async -> String? = PhoneApproval.identifier,
+         provision: @escaping () async throws -> String = PhoneApproval.provision,
+         sign: @escaping (Data, String) async throws -> Data = PhoneApproval.sign,
          post: @escaping (Reader, FleetRequest, String) async throws -> FleetReply = {
              try await $0.controls($1, token: $2)
          }) {
         self.store = store
+        self.identifier = identifier
+        self.provision = provision
+        self.sign = sign
         self.post = post
         car = store.reading?.controlsCarID ?? 0
         host = store.connection?.host
@@ -130,18 +196,68 @@ final class FleetStore {
         linked = store.isDemo
     }
 
-    private func call(_ req: FleetRequest) async throws -> FleetReply {
-        guard let store, !isDemo, !store.isDemo, !Task.isCancelled, let connection = store.connection,
+    private func session() throws -> String {
+        guard !Task.isCancelled else { throw FleetFailure.cancelled }
+        guard let store, !isDemo, !store.isDemo, let connection = store.connection,
               connection.source == .history, connection.host == host, store.reading?.controlsCarID == car,
               let token = connection.validToken else { throw FleetFailure.access }
-        let reader = try Reader(address: connection.host, source: .history)
-        return try await post(reader, req, token)
+        return token
     }
 
-    private func update(_ reply: FleetReply) throws {
-        guard let domain = reply.domain, try Reader(address: domain, source: .history).host == domain else {
-            throw FleetFailure.unavailable
+    private func call(_ req: FleetRequest, token: String) async throws -> FleetReply {
+        if req.signature != nil {
+            guard let phoneID, await identifier() == phoneID else { throw FleetFailure.enrollment }
         }
+        guard let host, try session() == token else { throw FleetFailure.access }
+        let reply = try await post(Reader(address: host, source: .history), req, token)
+        do {
+            guard try session() == token else { throw FleetFailure.access }
+            guard let name = reply.domain, try Reader(address: name, source: .history).host == name,
+                  domain == nil || name == domain, reply.keyID == phoneID else { throw FleetFailure.enrollment }
+        } catch {
+            if req.op == "command" {
+                clearReadiness()
+                throw FleetFailure.unconfirmed
+            }
+            throw error
+        }
+        if let error = reply.error { throw FleetFailure.response(error, reply.retryAfter ?? 0) }
+        return reply
+    }
+
+    private func approve(_ request: FleetRequest, token: String) async throws -> FleetReply {
+        guard deviceReady, let host else { throw FleetFailure.enrollment }
+        let reason = try request.approvalReason()
+        let challenge = try await call(FleetRequest(op: "challenge", car: car, action: request.action,
+                                                    value: request.value, purpose: request.op), token: token)
+        guard challenge.linked == linked, let expires = challenge.expires else { throw FleetFailure.unavailable }
+        let deadline = Date(timeIntervalSince1970: TimeInterval(expires))
+        guard (0...35).contains(deadline.timeIntervalSinceNow) else { throw FleetFailure.response("expired", 0) }
+        let message = try request.approvalMessage(host: host, challenge: challenge)
+        guard !Task.isCancelled else { throw FleetFailure.cancelled }
+        let signature = try await sign(message, reason)
+        guard !Task.isCancelled, !signature.isEmpty else { throw FleetFailure.cancelled }
+        guard deadline > .now else { throw FleetFailure.response("expired", 0) }
+        var signed = request
+        signed.nonce = challenge.nonce
+        signed.signature = signature.base64EncodedString()
+        let result = try await call(signed, token: token)
+        guard result.linked == (request.op == "command" || request.op == "finish") else {
+            clearReadiness()
+            throw request.op == "command" ? FleetFailure.unconfirmed : FleetFailure.unavailable
+        }
+        return result
+    }
+
+    private func clearReadiness() {
+        deviceReady = false
+        linked = false
+        requiresPairing = false
+        pairingURL = nil
+    }
+
+    private func update(_ reply: FleetReply) {
+        guard let domain = reply.domain else { return }
         linked = reply.linked
         requiresPairing = reply.requiresPairing == true
         pairingURL = linked ? URL(string: "https://www.tesla.com/_ak/" + domain) : nil
@@ -167,7 +283,13 @@ final class FleetStore {
             try await operation()
         } catch FleetFailure.cancelled {
             message = "Cancelled. Nothing was sent to the vehicle."
+        } catch FleetFailure.enrollment {
+            clearReadiness()
+            phoneID = await identifier()
+            needsSetup = phoneID == nil
+            message = "Check this iPhone’s approval on your Mac."
         } catch FleetFailure.access {
+            clearReadiness()
             message = "Refresh Overview to sign in again."
         } catch FleetFailure.unconfirmed {
             unconfirmed = true
@@ -184,25 +306,50 @@ final class FleetStore {
 
     func loadStatus() async {
         guard !isDemo else { return }
-        await perform { try self.update(await self.call(FleetRequest(op: "status", car: self.car))) }
+        await perform {
+            self.clearReadiness()
+            self.phoneID = await self.identifier()
+            self.needsSetup = self.phoneID == nil
+            guard let id = self.phoneID else { return }
+            guard let idBytes = Data(base64Encoded: id), idBytes.count == 32, idBytes.base64EncodedString() == id
+            else { throw FleetFailure.enrollment }
+            let status = try await self.call(FleetRequest(op: "status", car: self.car), token: self.session())
+            self.domain = status.domain
+            self.deviceReady = true
+            self.update(status)
+        }
+    }
+
+    func setupPhone() async {
+        guard !isDemo, !deviceReady else { return }
+        await perform {
+            let id = try await self.provision()
+            guard await self.identifier() == id, !Task.isCancelled else { throw FleetFailure.enrollment }
+            self.phoneID = id
+            self.needsSetup = false
+            self.message = "Approve this iPhone on your Mac."
+        }
     }
 
     func connect(open: (URL) async throws -> URL) async {
-        guard !isDemo, !linked else { return }
+        guard !isDemo, deviceReady, !linked, retryAt.map({ $0 <= .now }) ?? true else { return }
         await perform {
-            let start = try await self.call(FleetRequest(op: "start", car: self.car))
+            let token = try self.session()
+            let start = try await self.approve(FleetRequest(op: "start", car: self.car), token: token)
             let (url, state) = try FleetOAuth.authorize(start)
             let callback: URL
             do { callback = try await open(url) } catch { throw FleetFailure.cancelled }
             let code = try FleetOAuth.code(from: callback, state: state)
-            try self.update(await self.call(FleetRequest(op: "finish", car: self.car, state: state, code: code)))
+            let finish = FleetRequest(op: "finish", car: self.car, state: state, code: code)
+            self.update(try await self.approve(finish, token: token))
         }
     }
 
     func disconnect() async {
-        guard !isDemo else { return }
+        guard !isDemo, deviceReady, linked else { return }
         await perform {
-            try self.update(await self.call(FleetRequest(op: "disconnect", car: self.car)))
+            let request = FleetRequest(op: "disconnect", car: self.car)
+            self.update(try await self.approve(request, token: self.session()))
             self.message = "Tesla disconnected from this server."
         }
     }
@@ -214,19 +361,8 @@ final class FleetStore {
                 self.message = "Simulated. No command sent."
                 return
             }
-            if ["unlock", "trunk", "frunk", "ventWindows", "closeWindows"].contains(action) {
-                let context = LAContext()
-                guard (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
-                         localizedReason: "Confirm access to your vehicle.")) == true else {
-                    throw FleetFailure.cancelled
-                }
-            }
-            let ready = try await self.call(FleetRequest(op: "prepare", car: self.car, action: action, value: value))
-            guard ready.linked, let nonce = ready.nonce, nonce.wholeMatch(of: /[A-Za-z0-9_-]{20,100}/) != nil else {
-                throw FleetFailure.unavailable
-            }
-            let sent = try await self.call(FleetRequest(op: "command", car: self.car, action: action, value: value, nonce: nonce))
-            guard sent.linked, (try? self.update(sent)) != nil else { throw FleetFailure.unconfirmed }
+            let command = FleetRequest(op: "command", car: self.car, action: action, value: value)
+            self.update(try await self.approve(command, token: self.session()))
             self.message = "Vehicle confirmed the command. Refresh Overview for the latest TeslaMate reading."
         }
     }

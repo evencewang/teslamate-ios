@@ -21,14 +21,18 @@ import (
 type fixtureAccount struct {
 	active   bool
 	attempts int
+	changes  int
 	delay    bool
 }
 
-func (f *fixtureAccount) linked(string) bool { return f.active }
+func (f *fixtureAccount) owner(subject string) string { return "test-owner/" + subject }
+func (f *fixtureAccount) linked(string) bool          { return f.active }
 func (f *fixtureAccount) start(string) (string, error) {
+	f.changes++
 	return "https://auth.tesla.com/oauth2/v3/authorize", nil
 }
 func (f *fixtureAccount) finish(context.Context, string, string, string) error {
+	f.changes++
 	f.active = true
 	return nil
 }
@@ -39,7 +43,7 @@ func (f *fixtureAccount) access(ctx context.Context, _ string) (string, error) {
 	}
 	return "temporary-test", nil
 }
-func (f *fixtureAccount) disconnect(string) error { f.active = false; return nil }
+func (f *fixtureAccount) disconnect(string) error { f.changes++; f.active = false; return nil }
 
 func TestExpiryDuringRefreshStopsDispatch(t *testing.T) {
 	account := &fixtureAccount{active: true, delay: true}
@@ -49,8 +53,10 @@ func TestExpiryDuringRefreshStopsDispatch(t *testing.T) {
 	}}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	s.pending = intent{"test", "sample", "lock", 0, time.Now().Add(25 * time.Millisecond)}
-	_, err := s.run(ctx, "test", request{Operation: "command", Action: "lock", Nonce: "sample", Value: new(int)})
+	key := testPhone(t, &s)
+	r := request{Operation: "command", Car: 1, Action: "lock", Value: new(int)}
+	s.pending = intent{subject: "test", nonce: "sample", operation: "command", action: "lock", expires: time.Now().Add(100 * time.Millisecond)}
+	_, err := s.run(ctx, "test", signTest(t, &s, key, r))
 	checkOAuthError(t, err, "expired")
 	if account.attempts != 1 || ctx.Err() != nil {
 		t.Fatal("refresh did not use the confirmation deadline")
@@ -88,7 +94,7 @@ func TestCommandsRequireOwnerFreshIntentAndExactTarget(t *testing.T) {
 			}
 			return result
 		}}
-	request := func(token, body string, status int, mutate ...string) reply {
+	post := func(token, body string, status int, mutate ...string) reply {
 		t.Helper()
 		req := httptest.NewRequest("POST", path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -116,76 +122,100 @@ func TestCommandsRequireOwnerFreshIntentAndExactTarget(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if res.Body.Len() > 0 && (r.KeyID != h.key.id || r.Domain != h.domain) {
+			t.Fatal("missing command service identity")
+		}
 		return r
 	}
 	const status = `{"op":"status","car":1}`
-	const prepare = `{"op":"prepare","car":1,"action":"chargeLimit","value":80}`
-	action := func(key string) string {
-		return fmt.Sprintf(`{"op":"command","car":1,"action":"chargeLimit","value":80,"nonce":%q}`, key)
+	const prepare = `{"op":"challenge","purpose":"command","car":1,"action":"chargeLimit","value":80}`
+	private := testPhone(t, h)
+	jsonBody := func(r request) string {
+		b, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
 	}
+	signed := func(r request) string {
+		challenge := request{Operation: "challenge", Purpose: r.Operation, Action: r.Action, Value: r.Value, Car: r.Car}
+		res := post(auth, jsonBody(challenge), 200)
+		if res.Nonce == "" || res.Nonce != h.pending.nonce || res.Expires != h.pending.expires.Unix() {
+			t.Fatal("bad challenge")
+		}
+		return jsonBody(signTest(t, h, private, r))
+	}
+	charge := request{Operation: "command", Car: 1, Action: "chargeLimit", Value: new(80)}
 	for _, denied := range []string{"", "invalid", assertion("account", "other@example.test", "app"), assertion("account", mailbox, "org"), assertion("", mailbox, "app")} {
-		request(denied, prepare, 403)
+		post(denied, prepare, 403)
 	}
 	for _, header := range []string{"Origin", "Sec-Fetch-Site", "Content-Type", "X-Drive-Controls"} {
-		request(auth, prepare, 403, header)
+		post(auth, prepare, 403, header)
 	}
-	request(auth, prepare, 404, "query")
-	request(auth, prepare, 405, "method")
+	post(auth, prepare, 404, "query")
+	post(auth, prepare, 405, "method")
 	for _, bad := range []string{`{"op":"status","car":2}`, `{"op":"command","car":1,"url":"other"}`, `{}`, prepare + "{}", prepare + strings.Repeat(" ", 8192)} {
-		request(auth, bad, 400)
+		post(auth, bad, 400)
 	}
-	if request(auth, status, 200).Linked {
+	if post(auth, status, 200).Linked {
 		t.Fatal("unexpected link")
 	}
-	request(auth, prepare, 409)
-	request(auth, `{"op":"start","car":1}`, 200)
-	request(auth, `{"op":"finish","car":1,"state":"fixture","code":"fixture"}`, 200)
-	if r := request(auth, status, 200); !r.Linked || !r.RequiresPairing {
+	post(auth, prepare, 409)
+	start := request{Operation: "start", Car: 1}
+	finish := request{Operation: "finish", Car: 1, State: strings.Repeat("a", 43), Code: "fixture"}
+	post(auth, jsonBody(start), 409)
+	post(auth, jsonBody(finish), 409)
+	post(auth, signed(start), 200)
+	post(auth, signed(finish), 200)
+	if r := post(auth, status, 200); !r.Linked || !r.RequiresPairing {
 		t.Fatal("pairing instruction missing")
 	}
-	request(auth, `{"op":"prepare","car":1,"action":"wake","value":0}`, 409)
-	request(auth, `{"op":"prepare","car":1,"action":"chargeLimit","value":101}`, 409)
-	request(auth, action(""), 409)
-	nonce := request(auth, prepare, 200).Nonce
-	request(auth, strings.Replace(action(nonce), "80", "81", 1), 409)
-	request(auth, action(nonce), 409)
-	nonce = request(auth, prepare, 200).Nonce
-	request(assertion("other", mailbox, "app"), action(nonce), 409)
-	nonce = request(auth, prepare, 200).Nonce
+	post(auth, strings.Replace(prepare, "chargeLimit", "wake", 1), 409)
+	post(auth, strings.Replace(prepare, "80", "101", 1), 409)
+	post(auth, strings.Replace(prepare, `"challenge","purpose":"command"`, `"prepare"`, 1), 409)
+	post(auth, jsonBody(charge), 409)
+	unsigned := charge
+	unsigned.Nonce = post(auth, prepare, 200).Nonce
+	post(auth, jsonBody(unsigned), 409)
+	valid := signed(charge)
+	post(auth, strings.Replace(valid, `"value":80`, `"value":81`, 1), 409)
+	post(auth, valid, 409)
+	post(assertion("other", mailbox, "app"), signed(charge), 409)
+	valid = signed(charge)
 	h.pending.expires = time.Now().Add(-time.Second)
-	request(auth, action(nonce), 409)
+	post(auth, valid, 409)
 	if sends != 0 || account.attempts != 0 {
 		t.Fatal("accessed Tesla before explicit submission")
 	}
-	nonce = request(auth, prepare, 200).Nonce
-	if r := request(auth, action(nonce), 200); r.RequiresPairing || !r.Linked {
+	valid = signed(charge)
+	if r := post(auth, valid, 200); r.RequiresPairing || !r.Linked {
 		t.Fatal("pairing did not settle")
 	}
-	request(auth, action(nonce), 409)
+	post(auth, valid, 409)
 	if sends != 1 || account.attempts != 1 {
 		t.Fatal("replayed signed request")
 	}
 	h.mu.Lock()
-	request(auth, prepare, 409)
+	post(auth, prepare, 409)
 	h.mu.Unlock()
 	result = &commandError{code: "billing"}
-	nonce = request(auth, prepare, 200).Nonce
-	if request(auth, action(nonce), 402).Error != "billing" {
+	if post(auth, signed(charge), 402).Error != "billing" {
 		t.Fatal("missing payment message")
 	}
 	result = &commandError{code: "rateLimited", retryAfter: 120}
-	nonce = request(auth, prepare, 200).Nonce
-	if request(auth, action(nonce), 429).RetryAfter != 120 {
+	if post(auth, signed(charge), 429).RetryAfter != 120 {
 		t.Fatal("reset not forwarded")
 	}
-	request(auth, prepare, 429)
-	if request(auth, status, 200).RetryAfter < 118 {
+	post(auth, prepare, 429)
+	if post(auth, status, 200).RetryAfter < 118 {
 		t.Fatal("cooldown missing")
 	}
 	if sends != 3 || account.attempts != 3 {
 		t.Fatal("retried or polled after failure")
 	}
-	if request(auth, `{"op":"disconnect","car":1}`, 200).Linked {
+	disconnect := request{Operation: "disconnect", Car: 1}
+	post(auth, jsonBody(disconnect), 409)
+	if post(auth, signed(disconnect), 200).Linked {
 		t.Fatal("still linked")
 	}
 }

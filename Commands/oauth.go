@@ -57,9 +57,9 @@ func validCredential(s string) bool {
 	return true
 }
 
-func newFleetAuth(clientID, secret, redirectURI, tokenPath, vin string, car int) (*fleetAuth, error) {
+func newFleetAuth(clientID, secret, redirectURI, tokenPath, vin string, car int, approvalID string) (*fleetAuth, error) {
 	failure := &commandError{code: "unavailable"}
-	if !validCredential(clientID) || !validCredential(secret) || !fleetCallback.MatchString(redirectURI) ||
+	if !validCredential(approvalID) || !validCredential(clientID) || !validCredential(secret) || !fleetCallback.MatchString(redirectURI) ||
 		len(redirectURI) > 253+len("https:///oauth/tesla/callback") || !filepath.IsAbs(tokenPath) {
 		return nil, failure
 	}
@@ -68,7 +68,8 @@ func newFleetAuth(clientID, secret, redirectURI, tokenPath, vin string, car int)
 		return nil, failure
 	}
 	a := &fleetAuth{clientID: clientID, secret: secret, redirect: redirectURI, path: tokenPath,
-		target: vin + "\x00" + strconv.Itoa(car), transport: http.DefaultTransport}
+		// An enrolled phone change must never inherit a prior Tesla authorization.
+		target: vin + "\x00" + strconv.Itoa(car) + "\x00" + approvalID, transport: http.DefaultTransport}
 	info, err := os.Lstat(tokenPath)
 	if os.IsNotExist(err) {
 		return a, nil

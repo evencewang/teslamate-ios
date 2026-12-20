@@ -2,5 +2,6 @@
 !go.mod
 !go.sum
 !main.go
+!approval.go
 !oauth.go
 !vehicle.go

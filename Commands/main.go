@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -26,6 +25,7 @@ import (
 const path = "/mobile/v1/controls"
 
 type account interface {
+	owner(string) string
 	start(string) (string, error)
 	finish(context.Context, string, string, string) error
 	access(context.Context, string) (string, error)
@@ -33,26 +33,23 @@ type account interface {
 	linked(string) bool
 }
 
-type intent struct {
-	subject, nonce, action string
-	value                  int
-	expires                time.Time
-}
-
 type controls struct {
-	verifier      *oidc.IDTokenVerifier
-	owner, domain string
-	car           int
-	account       account
-	send          func(context.Context, string, string, int) error
-	mu            sync.Mutex
-	pending       intent
-	blockedUntil  time.Time
-	confirmed     bool
+	verifier            *oidc.IDTokenVerifier
+	owner, domain, host string
+	key                 approvalKey
+	car                 int
+	account             account
+	send                func(context.Context, string, string, int) error
+	mu                  sync.Mutex
+	pending             intent
+	blockedUntil        time.Time
+	confirmed           bool
 }
 
 type request struct {
 	Operation string `json:"op"`
+	Purpose   string `json:"purpose,omitempty"`
+	Signature string `json:"signature,omitempty"`
 	Car       int    `json:"car"`
 	State     string `json:"state,omitempty"`
 	Code      string `json:"code,omitempty"`
@@ -64,7 +61,9 @@ type request struct {
 type reply struct {
 	Linked          bool   `json:"linked"`
 	RequiresPairing bool   `json:"requiresPairing,omitempty"`
-	Domain          string `json:"domain,omitempty"`
+	Domain          string `json:"domain"`
+	KeyID           string `json:"keyID"`
+	Expires         int64  `json:"expires,omitempty"`
 	URL             string `json:"url,omitempty"`
 	Nonce           string `json:"nonce,omitempty"`
 	Error           string `json:"error,omitempty"`
@@ -123,7 +122,7 @@ func (s *controls) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Reject concurrent operations instead of queuing them behind a slow command.
 	if !s.mu.TryLock() {
 		w.WriteHeader(409)
-		_ = json.NewEncoder(w).Encode(reply{Error: "busy"})
+		_ = json.NewEncoder(w).Encode(reply{Domain: s.domain, KeyID: s.key.id, Error: "busy"})
 		return
 	}
 	defer s.mu.Unlock()
@@ -133,7 +132,7 @@ func (s *controls) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !errors.As(err, &problem) {
 			problem = &commandError{code: "unavailable"}
 		}
-		result = reply{Error: problem.code, RetryAfter: problem.retryAfter}
+		result = reply{Domain: s.domain, KeyID: s.key.id, Error: problem.code, RetryAfter: problem.retryAfter}
 		status := 409
 		switch problem.code {
 		case "billing":
@@ -157,55 +156,62 @@ func (s *controls) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *controls) run(ctx context.Context, subject string, req request) (reply, error) {
 	deny := func(code string) (reply, error) { return reply{}, &commandError{code: code} }
-	if req.Operation != "status" && req.Operation != "disconnect" && time.Now().Before(s.blockedUntil) {
+	purpose := req.Operation
+	if purpose == "challenge" {
+		purpose = req.Purpose
+	}
+	if req.Operation != "status" && purpose != "disconnect" && time.Now().Before(s.blockedUntil) {
 		return reply{}, &commandError{code: "rateLimited", retryAfter: int(time.Until(s.blockedUntil).Seconds()) + 1}
 	}
-	result := reply{Domain: s.domain}
+	result := reply{Domain: s.domain, KeyID: s.key.id}
+	if req.Car != s.car || req.Car < 1 || subject == "" || s.key.public == nil {
+		return deny("rejected")
+	}
+	var ticket intent
+	if req.Operation != "status" {
+		wanted, ok := req.intent()
+		if !ok {
+			return deny("rejected")
+		}
+		if (wanted.operation == "command" || wanted.operation == "disconnect") != s.account.linked(subject) {
+			return deny("signIn")
+		}
+		if req.Operation == "challenge" {
+			s.pending = s.challenge(subject, wanted)
+			result.Nonce, result.Expires = s.pending.nonce, s.pending.expires.Unix()
+		} else {
+			ticket, ok = s.approve(subject, req, wanted)
+			if !ok {
+				return deny("expired")
+			}
+			if ctx.Err() != nil {
+				return deny("unavailable")
+			}
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, ticket.expires)
+			defer cancel()
+		}
+	}
 	switch req.Operation {
-	case "status":
-		// Only local token state. No Fleet data, status calls, or token refresh.
+	case "status", "challenge":
+		// Local state only. No Fleet calls or token refresh.
 	case "start":
-		s.pending = intent{}
 		link, err := s.account.start(subject)
 		if err != nil {
 			return reply{}, err
 		}
 		result.URL = link
 	case "finish":
-		if req.State == "" || req.Code == "" {
-			return deny("rejected")
-		}
 		if err := s.account.finish(ctx, subject, req.State, req.Code); err != nil {
 			return reply{}, err
 		}
 		s.confirmed = false
 	case "disconnect":
-		s.pending = intent{}
 		if err := s.account.disconnect(subject); err != nil {
 			return reply{}, err
 		}
 		s.confirmed = false
-	case "prepare", "command":
-		if !s.account.linked(subject) {
-			return deny("signIn")
-		}
-		if req.Value == nil || !validCommand(req.Action, *req.Value) {
-			return deny("rejected")
-		}
-		if req.Operation == "prepare" {
-			// Bind the next single action to this user, value and a short execution window.
-			s.pending = intent{subject, rand.Text(), req.Action, *req.Value, time.Now().Add(30 * time.Second)}
-			result.Nonce = s.pending.nonce
-			break
-		}
-		ticket := s.pending
-		s.pending = intent{}
-		if ticket.subject != subject || ticket.nonce == "" || ticket.nonce != req.Nonce ||
-			ticket.action != req.Action || ticket.value != *req.Value || !time.Now().Before(ticket.expires) {
-			return deny("expired")
-		}
-		ctx, cancel := context.WithDeadline(ctx, ticket.expires)
-		defer cancel()
+	case "command":
 		token, err := s.account.access(ctx, subject)
 		if err != nil {
 			return reply{}, err
@@ -231,8 +237,17 @@ func (s *controls) run(ctx context.Context, subject string, req request) (reply,
 	return result, nil
 }
 
+func secretPath(filename string) string {
+	name := "/run/secrets/" + filename
+	info, err := os.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0400 || info.Size() > 4096 {
+		log.Fatal("Invalid command file permissions")
+	}
+	return name
+}
+
 func secret(filename string) string {
-	b, err := os.ReadFile("/run/secrets/" + filename)
+	b, err := os.ReadFile(secretPath(filename))
 	if err != nil || len(b) == 0 || len(b) > 4096 {
 		log.Fatal("Incomplete command configuration")
 	}
@@ -247,9 +262,14 @@ func main() {
 		aud == "" || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(owner) {
 		log.Fatal("Invalid command configuration")
 	}
+	host := os.Getenv("CF_CONTROL_HOST")
+	key, err := loadApprovalKey("/run/secrets/approval.pub")
+	if err != nil || len(host) > 253 || !fleetCallback.MatchString("https://"+host+"/oauth/tesla/callback") {
+		log.Fatal("Invalid command host or phone enrollment")
+	}
 	redirect := os.Getenv("FLEET_REDIRECT_URI")
 	vin := secret("vehicle")
-	auth, err := newFleetAuth(secret("client-id"), secret("client-secret"), redirect, "/state/token.json", vin, car)
+	auth, err := newFleetAuth(secret("client-id"), secret("client-secret"), redirect, "/state/token.json", vin, car, key.id)
 	if err != nil {
 		log.Fatal("Invalid OAuth configuration")
 	}
@@ -257,7 +277,7 @@ func main() {
 	if err != nil {
 		log.Fatal("Invalid callback")
 	}
-	send, err := newVehicleSender(vin, "/run/secrets/private-key.pem")
+	send, err := newVehicleSender(vin, secretPath("private-key.pem"))
 	if err != nil {
 		log.Fatal("Invalid vehicle configuration")
 	}
@@ -265,7 +285,7 @@ func main() {
 	ctx := oidc.ClientContext(context.Background(), &http.Client{Timeout: 4 * time.Second})
 	keys := oidc.NewRemoteKeySet(ctx, issuer+"/cdn-cgi/access/certs")
 	verifier := oidc.NewVerifier(issuer, keys, &oidc.Config{ClientID: aud})
-	handler := &controls{verifier: verifier, owner: owner, domain: address.Hostname(), car: car, account: auth, send: send}
+	handler := &controls{verifier: verifier, owner: owner, host: host, key: key, domain: address.Hostname(), car: car, account: auth, send: send}
 	server := http.Server{Addr: ":8080", Handler: handler, ErrorLog: log.New(io.Discard, "", 0),
 		ReadTimeout: 5 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
 	if server.ListenAndServe() != nil {

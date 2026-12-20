@@ -34,7 +34,17 @@ private struct ControlsPage: View {
     @State private var temperature = 210
     @State private var limit: Int
     @State private var review: Review?
-    @State private var submitting = false
+    @State private var pending: Task<Void, Never>?
+    private var submitting: Bool { pending != nil }
+
+    private func begin(_ operation: @escaping @MainActor () async -> Void) {
+        guard pending == nil, !fleet.busy, !fleet.unconfirmed else { return }
+        pending = Task {
+            defer { pending = nil }
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
+    }
 
     init(snapshot: Snapshot, fleet: FleetStore) {
         self.snapshot = snapshot
@@ -65,7 +75,9 @@ private struct ControlsPage: View {
             let waiting = fleet.retryAt.map { $0 > clock.date } ?? false
             ScrollView {
                 VStack(spacing: 16) {
-                    if fleet.linked {
+                    if !fleet.isDemo && !fleet.deviceReady {
+                        phoneSetup
+                    } else if fleet.linked {
                         if fleet.isDemo {
                             Text("Demo only").font(.subheadline.weight(.medium))
                                 .foregroundStyle(Color.detailText)
@@ -83,7 +95,7 @@ private struct ControlsPage: View {
                     } else {
                         car.frame(height: 290).padding(.vertical, 16)
                         Button("Connect Tesla", systemImage: "link") {
-                            Task {
+                            begin {
                                 await fleet.connect { url in
                                     try await browser.authenticate(using: url, callbackURLScheme: "atriumdrive",
                                                                    preferredBrowserSession: .ephemeral)
@@ -93,7 +105,7 @@ private struct ControlsPage: View {
                         .buttonStyle(.borderedProminent).controlSize(.large)
                         .accessibilityIdentifier("fleet-connect")
                         .disabled(waiting)
-                        Text("Tesla handles commands. Readings stay on TeslaMate.")
+                        Text("Approve access for \(fleet.domain ?? "your server"). Readings stay on TeslaMate.")
                             .font(.subheadline).foregroundStyle(Color.detailText)
                             .multilineTextAlignment(.center)
                     }
@@ -108,6 +120,10 @@ private struct ControlsPage: View {
         .navigationTitle("Controls").navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .task { await fleet.loadStatus() }
+        .onDisappear {
+            pending?.cancel()
+            review = nil
+        }
         .onChange(of: fleet.linked) { review = nil }
         .onChange(of: fleet.isDemo) { review = nil }
         .onChange(of: fleet.message) { _, text in
@@ -118,21 +134,16 @@ private struct ControlsPage: View {
         ), presenting: review) { item in
             Button("Cancel", role: .cancel) {}
             if item.action == "disconnect" {
-                Button("Disconnect", role: .destructive) { Task { await fleet.disconnect() } }
+                Button("Disconnect", role: .destructive) { begin { await fleet.disconnect() } }
             } else {
                 Button(fleet.isDemo ? "Simulate" : "Send command", role: item.caution == nil ? nil : .destructive) {
-                    guard fleet.linked, !fleet.busy, !fleet.unconfirmed, !submitting,
-                          fleet.retryAt.map({ $0 <= .now }) ?? true else { return }
-                    submitting = true
-                    Task {
-                        defer { submitting = false }
-                        await fleet.send(item.action, value: item.value)
-                    }
+                    guard fleet.linked, fleet.retryAt.map({ $0 <= .now }) ?? true else { return }
+                    begin { await fleet.send(item.action, value: item.value) }
                 }
             }
         } message: { item in
             if item.action == "disconnect" {
-                Text("Remove command access from this server. TeslaMate stays connected. You can remove the virtual key in your car’s Locks settings.")
+                Text("Remove this server’s Tesla grant. To revoke all access, also revoke the app in your Tesla account and remove the virtual key in the car’s Locks settings. TeslaMate stays connected.")
             } else {
                 let note = fleet.isDemo ? "This is a simulation." : "Tesla may charge for this command."
                 Text([item.caution, note].compactMap { $0 }.joined(separator: " "))
@@ -142,6 +153,36 @@ private struct ControlsPage: View {
 
     private var car: some View {
         Image("DriveTop").resizable().scaledToFit().accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var phoneSetup: some View {
+        car.frame(height: size.isAccessibilitySize ? 160 : 240)
+            .padding(.vertical, 12)
+        if fleet.needsSetup {
+            Button("Set up this iPhone", systemImage: "faceid") {
+                begin { await fleet.setupPhone() }
+            }
+            .buttonStyle(.borderedProminent).controlSize(.large)
+            .accessibilityIdentifier("fleet-setup")
+            Text("Approve each action with Face ID or your passcode. Setup leaves Tesla disconnected.")
+                .font(.subheadline).foregroundStyle(Color.detailText)
+                .multilineTextAlignment(.center)
+        } else if let id = fleet.phoneID, let bytes = Data(base64Encoded: id), bytes.count == 32 {
+            VStack(spacing: 6) {
+                Text("Match this fingerprint on your Mac")
+                    .font(.subheadline).foregroundStyle(Color.detailText)
+                Text(bytes.prefix(6).map { String(format: "%02X", $0) }.joined())
+                    .font(.system(.title3, design: .monospaced).weight(.medium))
+                    .speechSpellsOutCharacters()
+                    .privacySensitive()
+            }
+            .multilineTextAlignment(.center)
+            Button("Check approval", systemImage: "checkmark.shield") {
+                begin { await fleet.loadStatus() }
+            }
+            .buttonStyle(.borderedProminent).controlSize(.large)
+            .accessibilityIdentifier("fleet-check-approval")
+        }
     }
 
     @ViewBuilder private var controls: some View {
@@ -285,7 +326,7 @@ private struct ControlsPage: View {
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("fleet-pair")
                 if fleet.requiresPairing {
-                    Text("Pair once in the Tesla app before your first command.")
+                    Text("Check the car and \(fleet.domain ?? "the domain") in the Tesla app before pairing.")
                         .font(.subheadline).foregroundStyle(Color.detailText)
                         .multilineTextAlignment(.center)
                 }
@@ -297,7 +338,7 @@ private struct ControlsPage: View {
         if fleet.busy || submitting || fleet.message != nil || waiting {
             VStack(spacing: 4) {
                 if fleet.busy || submitting {
-                    ProgressView().accessibilityLabel(submitting ? "Sending command" : "Connecting")
+                    ProgressView().accessibilityLabel("Checking approval")
                 } else {
                     if let message = fleet.message { Text(message) }
                     if fleet.unconfirmed {

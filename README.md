@@ -51,9 +51,9 @@ If your prices are in Canadian dollars, an administrator can [enable CAD cost ed
 
 ## Optional vehicle controls
 
-The [separate command service](Commands/README.md) supports one owner and one car in Tesla’s North American Fleet API region. On iPhone, open **Overview → Controls → Connect Tesla**. Authorize the app, then tap **Pair virtual key** and verify the car and domain in the Tesla app.
+The [separate command service](Commands/README.md) supports one owner and one car in Tesla’s North American Fleet API region. Before connecting Tesla, open **Overview → Controls → Set up this iPhone**. Approve the local key, then use the [trusted Mac enrollment steps](Commands/README.md#5-enroll-the-iphone). Tap **Check approval** after setup. Choose **Connect Tesla** and authorize the app. For **Pair virtual key**, verify the car and domain in the Tesla app before accepting.
 
-Tap the controls around the car for locks, windows, trunks, lights and the horn. The two sliders select a proposed cabin temperature or charge limit. Tap **Set** to review it. Every command requires confirmation, and sensitive actions also require device authentication.
+Tap the controls around the car for locks, windows, trunks, lights and the horn. The two sliders select a proposed cabin temperature or charge limit. Tap **Set** to review it. Every live command requires a confirmation and fresh Face ID, Touch ID or passcode approval. The server checks your iPhone’s signature for that exact action. Linking and disconnecting require approval too.
 
 Fleet commands may incur charges. Atrium Drive sends no wake requests, collects no background Fleet data and never retries automatically. If confirmation times out, check the vehicle before trying again.
 
@@ -89,7 +89,7 @@ The sign-in window uses a temporary browser session. The device-only Keychain ho
 
 TeslaMate’s dashboard HTML can include a VIN and precise location. The app ignores the VIN and reads the location only when you open the map. The history snapshot excludes both fields. Neither data source needs Tesla credentials, database passwords or service tokens on the phone.
 
-For controls, the command server keeps the configured VIN, Tesla tokens and signing key. Before changing cars, use **Controls → Disconnect Tesla** and follow the [server instructions](Commands/README.md#disconnect-or-change-cars). Disconnecting the dashboard alone leaves the server authorization in place.
+For controls, the optional command server keeps the configured VIN, Tesla tokens and vehicle signing key. The iPhone keeps a separate device-bound approval key. Only its public key is exported to your trusted Mac. A dashboard session alone cannot authorize controls. Before changing cars, use **Controls → Disconnect Tesla** and follow the [server instructions](Commands/README.md#disconnect-or-change-cars). Disconnecting the dashboard alone leaves the server authorization in place.
 
 Use Demo for screenshots and bug reports. Keep server addresses, authentication details, raw responses and real travel history private.
 

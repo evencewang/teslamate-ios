@@ -7,6 +7,6 @@
     <key>DriveSource</key>
     <string>$(DRIVE_SOURCE)</string>
     <key>NSFaceIDUsageDescription</key>
-    <string>Verify your identity before changing access to your vehicle.</string>
+    <string>Verify your identity to set up this iPhone, connect or disconnect Tesla, and approve each vehicle command.</string>
 </dict>
 </plist>

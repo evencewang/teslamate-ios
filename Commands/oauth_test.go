@@ -33,7 +33,7 @@ func testAuth(t *testing.T, path string) *fleetAuth {
 		}
 		path = filepath.Join(dir, "token.json")
 	}
-	a, err := newFleetAuth("client", "client-secret", testCallback, path, "synthetic", 1)
+	a, err := newFleetAuth("client", "client-secret", testCallback, path, "synthetic", 1, "fixture-phone")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,11 +138,18 @@ func TestOAuthOnlyRefreshesForCommandsAndRotatesOnDisk(t *testing.T) {
 		t.Fatal("overwriting a link")
 	}
 	checkOAuthError(t, a.disconnect("other"), "rejected")
+	otherPhone, err := newFleetAuth("client", "client-secret", testCallback, a.path, "synthetic", 1, "replacement")
+	if err != nil || otherPhone.linked(testSubject) {
+		t.Fatal("a new approval key inherited a previous grant")
+	}
+	if _, err := otherPhone.access(ctx, testSubject); err == nil {
+		t.Fatal("a different phone could use the previous token")
+	}
 	for _, target := range []struct {
 		vin string
 		car int
 	}{{"synthetic", 2}, {"changed", 1}} {
-		changed, err := newFleetAuth("client", "client-secret", testCallback, a.path, target.vin, target.car)
+		changed, err := newFleetAuth("client", "client-secret", testCallback, a.path, target.vin, target.car, "fixture-phone")
 		if err != nil || changed.linked(testSubject) {
 			t.Fatal("unexpected authorization after changing vehicle")
 		}
@@ -195,20 +202,20 @@ func TestOAuthRejectsBadConfiguration(t *testing.T) {
 		"https://127.0.0.1/oauth/tesla/callback", "https://fleet.example.org/oauth/callback",
 		testCallback + "/", testCallback + "?", testCallback + "?extra=1", testCallback + "#x",
 	} {
-		if _, err := newFleetAuth("client", "secret", bad, a.path, "synthetic", 1); err == nil {
+		if _, err := newFleetAuth("client", "secret", bad, a.path, "synthetic", 1, "fixture-phone"); err == nil {
 			t.Fatal("invalid redirect accepted")
 		}
 	}
 	if err := os.WriteFile(a.path, []byte("invalid"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newFleetAuth("client", "secret", testCallback, a.path, "synthetic", 1); err == nil {
+	if _, err := newFleetAuth("client", "secret", testCallback, a.path, "synthetic", 1, "fixture-phone"); err == nil {
 		t.Fatal("corrupt token ignored")
 	}
 	if err := os.Chmod(filepath.Dir(a.path), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newFleetAuth("client", "secret", testCallback, a.path+".other", "synthetic", 1); err == nil {
+	if _, err := newFleetAuth("client", "secret", testCallback, a.path+".other", "synthetic", 1, "fixture-phone"); err == nil {
 		t.Fatal("public directory")
 	}
 }
@@ -226,7 +233,7 @@ func TestOAuthRefreshMustCommitBeforeUse(t *testing.T) {
 	if err := os.Symlink(original, original+".link"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newFleetAuth("client", "secret", testCallback, original+".link", "synthetic", 1); err == nil {
+	if _, err := newFleetAuth("client", "secret", testCallback, original+".link", "synthetic", 1, "fixture-phone"); err == nil {
 		t.Fatal("unexpected link file")
 	}
 	a.path = filepath.Join(filepath.Dir(original), "missing", "token.json")

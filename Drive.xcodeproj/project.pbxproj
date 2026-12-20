@@ -15,6 +15,7 @@
 		444861DAEE96ED24951F6815 /* DriveApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94CEFC27F67F8E1B5C2D3433 /* DriveApp.swift */; };
 		47D462307CD4E19ACE708C6C /* Demo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74340FEAAFDB83F9758F709B /* Demo.swift */; };
 		491789F22F149C51E9E80D23 /* FleetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5258EF1441C646464940405F /* FleetStore.swift */; };
+		717C282F48214999AB019611 /* PhoneApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E4BA8E2A4F94606B0709FC4 /* PhoneApproval.swift */; };
 		4F19BF9AD6F38996A2853A6C /* Dashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBC77A6715AEE061C16FD9E8 /* Dashboard.swift */; };
 		5857A8AA30ED1DA65B1F78FE /* DriveStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 871A6EBC75D471BF2B0ACC29 /* DriveStore.swift */; };
 		5BB4C93FE7B0499ED6B46E5B /* VaultTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8DBE0714770719FFC21BBC1 /* VaultTests.swift */; };
@@ -64,6 +65,7 @@
 		40B1F5F0741BCA6D9EE2E14F /* Connection.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Connection.swift; sourceTree = "<group>"; };
 		490A38B1F39AF1765A6636F4 /* StandardDashboardTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StandardDashboardTests.swift; sourceTree = "<group>"; };
 		5258EF1441C646464940405F /* FleetStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = FleetStore.swift; sourceTree = "<group>"; };
+		3E4BA8E2A4F94606B0709FC4 /* PhoneApproval.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PhoneApproval.swift; sourceTree = "<group>"; };
 		5FAB3464054D110DC8A84FDF /* VehicleControls.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VehicleControls.swift; sourceTree = "<group>"; };
 		6018BC34AF52B96017D47F3D /* History.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = History.swift; sourceTree = "<group>"; };
 		68B9599921206A32E95E4400 /* Snapshot.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Snapshot.swift; sourceTree = "<group>"; };
@@ -139,6 +141,7 @@
 				FCC239F175B11C91750AD5FD /* MapLibre-LICENSE.txt */,
 				C022796CE41EBFD238FA9A03 /* ChargeCost.swift */,
 				5258EF1441C646464940405F /* FleetStore.swift */,
+				3E4BA8E2A4F94606B0709FC4 /* PhoneApproval.swift */,
 				5FAB3464054D110DC8A84FDF /* VehicleControls.swift */,
 			);
 			name = Drive;
@@ -354,6 +357,7 @@
 				9AA329F227C69197E779FEF1 /* TripMapView.swift in Sources */,
 				E4F498C6F80035D48D0FC6F0 /* ChargeCost.swift in Sources */,
 				491789F22F149C51E9E80D23 /* FleetStore.swift in Sources */,
+				717C282F48214999AB019611 /* PhoneApproval.swift in Sources */,
 				C44826D248BD87EE60F06D6C /* VehicleControls.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -405,7 +409,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
@@ -425,7 +429,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
@@ -501,7 +505,7 @@
 			buildSettings = {
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
@@ -522,7 +526,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Drive/Info.plist;
@@ -550,7 +554,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Drive/Info.plist;
@@ -641,7 +645,7 @@
 			buildSettings = {
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;

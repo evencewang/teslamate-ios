@@ -12,16 +12,17 @@ services:
     environment:
       CF_ACCESS_TEAM: ${CF_ACCESS_TEAM:?Cloudflare team required}
       CF_ACCESS_AUD: ${CF_ACCESS_AUD:?Access application audience required}
+      CF_CONTROL_HOST: ${CF_CONTROL_HOST:?Protected API hostname required}
       CF_CONTROL_EMAIL_SHA256: ${CF_CONTROL_EMAIL_SHA256:?One approved email digest required}
       FLEET_REDIRECT_URI: ${FLEET_REDIRECT_URI:?Registered HTTPS callback required}
     volumes:
       - ./secrets:/run/secrets:ro
       - ./state:/state:rw
       - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
-    networks: [edge]
+    networks: [commands]
     logging:
       driver: json-file
       options: { max-size: 1m, max-file: '2' }
 
 networks:
-  edge: { external: true, name: "${EDGE_NETWORK:-teslamate_edge}" }
+  commands: { external: true, name: "${COMMAND_NETWORK:?Dedicated command network required}" }
