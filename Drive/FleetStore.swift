@@ -1,3 +1,4 @@
+import AuthenticationServices
 import CryptoKit
 import Foundation
 import Observation
@@ -78,6 +79,7 @@ struct FleetReply: Decodable, Sendable {
 
 enum FleetFailure: Error {
     case access, unavailable, cancelled, unconfirmed, enrollment, response(String, Int)
+    case approvalInterrupted, approvalFailed, signInClosed, signInPresentation, signInDenied, invalidCallback
 }
 
 extension Reader {
@@ -148,10 +150,14 @@ enum FleetOAuth {
               parts.scheme == "atriumdrive", parts.host == "fleet", parts.percentEncodedPath == "/callback",
               parts.port == nil, parts.user == nil, parts.password == nil, parts.fragment == nil,
               let fields = parts.queryItems, fields.count == 2,
-              fields.first(where: { $0.name == "state" })?.value == state,
-              let code = fields.first(where: { $0.name == "code" })?.value,
+              fields.first(where: { $0.name == "state" })?.value == state
+        else { throw FleetFailure.invalidCallback }
+        if fields.contains(where: { $0.name == "error" && $0.value == "cancelled" }) {
+            throw FleetFailure.signInDenied
+        }
+        guard let code = fields.first(where: { $0.name == "code" })?.value,
               code.wholeMatch(of: /[!-~]{1,4096}/) != nil
-        else { throw FleetFailure.cancelled }
+        else { throw FleetFailure.invalidCallback }
         return code
     }
 }
@@ -274,7 +280,8 @@ final class FleetStore {
         message = nil
     }
 
-    private func perform(_ operation: () async throws -> Void) async {
+    private func perform(cancellation: String = "Cancelled. Nothing was sent to the vehicle.",
+                         _ operation: () async throws -> Void) async {
         guard !busy, !unconfirmed else { return }
         busy = true
         message = nil
@@ -282,7 +289,19 @@ final class FleetStore {
         do {
             try await operation()
         } catch FleetFailure.cancelled {
-            message = "Cancelled. Nothing was sent to the vehicle."
+            message = cancellation
+        } catch FleetFailure.approvalInterrupted {
+            message = "iPhone approval was interrupted. Keep Atrium Drive open and try again."
+        } catch FleetFailure.approvalFailed {
+            message = "Couldn’t verify your identity. Try Face ID or your passcode again."
+        } catch FleetFailure.signInClosed {
+            message = "Tesla sign-in closed before it finished."
+        } catch FleetFailure.signInPresentation {
+            message = "Couldn’t open Tesla sign-in. Keep Atrium Drive open and try again."
+        } catch FleetFailure.signInDenied {
+            message = "Tesla sign-in returned without access. Review the permissions and try again."
+        } catch FleetFailure.invalidCallback {
+            message = "Couldn’t verify Tesla’s sign-in response. Start again from Controls."
         } catch FleetFailure.enrollment {
             clearReadiness()
             phoneID = await identifier()
@@ -331,14 +350,24 @@ final class FleetStore {
         }
     }
 
-    func connect(open: (URL) async throws -> URL) async {
+    func connect(open: @MainActor (URL) async throws -> URL) async {
         guard !isDemo, deviceReady, !linked, retryAt.map({ $0 <= .now }) ?? true else { return }
-        await perform {
+        await perform(cancellation: "Tesla sign-in was interrupted. Try again from Controls.") {
             let token = try self.session()
             let start = try await self.approve(FleetRequest(op: "start", car: self.car), token: token)
             let (url, state) = try FleetOAuth.authorize(start)
             let callback: URL
-            do { callback = try await open(url) } catch { throw FleetFailure.cancelled }
+            do {
+                callback = try await open(url)
+            } catch let failure as FleetFailure {
+                throw failure
+            } catch is CancellationError {
+                throw FleetFailure.cancelled
+            } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+                throw FleetFailure.signInClosed
+            } catch {
+                throw FleetFailure.signInPresentation
+            }
             let code = try FleetOAuth.code(from: callback, state: state)
             let finish = FleetRequest(op: "finish", car: self.car, state: state, code: code)
             self.update(try await self.approve(finish, token: token))

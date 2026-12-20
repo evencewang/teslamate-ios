@@ -1,4 +1,6 @@
+import AuthenticationServices
 import CryptoKit
+import LocalAuthentication
 import XCTest
 @testable import Drive
 
@@ -214,6 +216,94 @@ final class FleetStoreTests: XCTestCase {
                                            "challenge", "command", "challenge", "disconnect"])
         XCTAssertEqual(server.messages.count, 5)
         XCTAssertEqual(store.reading, snapshot)
+    }
+
+    @MainActor func testSignInWaitsForTheWindowAndStopsOnTimeoutOrCancellation() async throws {
+        var checks = 0
+        try await TeslaSignIn.waitForWindow {
+            checks += 1
+            return checks == 2
+        }
+        XCTAssertEqual(checks, 2)
+        do {
+            try await TeslaSignIn.waitForWindow(timeout: .zero) { false }
+            XCTFail("Presented sign-in when the app had no active window")
+        } catch FleetFailure.signInPresentation {}
+        let waiting = Task {
+            try await TeslaSignIn.waitForWindow {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return false
+            }
+        }
+        do {
+            try await waiting.value
+            XCTFail("The sign-in outlived Controls")
+        } catch is CancellationError {}
+    }
+
+    @MainActor func testDeviceAuthenticationErrorsDoNotStartTeslaSignIn() async throws {
+        let store = try await dashboard()
+        let server = Fixture()
+        server.linked = false
+        let fleet = server.client(store)
+        await fleet.loadStatus()
+        for (code, expected) in [
+            (LAError.Code.userCancel, "Tesla sign-in was interrupted"),
+            (.systemCancel, "interrupted"), (.appCancel, "interrupted"), (.notInteractive, "interrupted"),
+            (.authenticationFailed, "verify your identity")
+        ] {
+            server.beforeSigning = {
+                throw PhoneApproval.authenticationFailure(NSError(domain: LAError.errorDomain, code: code.rawValue))
+            }
+            await fleet.connect { _ in XCTFail("Browser opened without approval"); throw FleetFailure.cancelled }
+            XCTAssertTrue(fleet.message?.contains(expected) == true)
+        }
+        XCTAssertEqual(server.operations, ["status"] + Array(repeating: "challenge", count: 5))
+    }
+
+    @MainActor func testTeslaBrowserErrorsAreDistinctAndNeverSendFinish() async throws {
+        let store = try await dashboard()
+        let server = Fixture()
+        server.linked = false
+        let fleet = server.client(store)
+        await fleet.loadStatus()
+        for code in [ASWebAuthenticationSessionError.Code.presentationContextInvalid, .presentationContextNotProvided, .canceledLogin] {
+            await fleet.connect { _ in
+                throw NSError(domain: ASWebAuthenticationSessionError.errorDomain, code: code.rawValue,
+                              userInfo: [NSLocalizedDescriptionKey: "private callback data"])
+            }
+            let message = try XCTUnwrap(fleet.message)
+            XCTAssertTrue(message.contains(code == .canceledLogin ? "sign-in closed" : "open Tesla sign-in"))
+            XCTAssertFalse(message.contains("private callback data"))
+            XCTAssertFalse(fleet.linked || fleet.busy)
+        }
+        await fleet.connect { _ in throw URLError(.notConnectedToInternet) }
+        XCTAssertTrue(fleet.message?.contains("open Tesla sign-in") == true)
+        await fleet.connect { _ in throw CancellationError() }
+        XCTAssertTrue(fleet.message?.contains("sign-in was interrupted") == true)
+        await fleet.connect { _ in throw FleetFailure.approvalInterrupted }
+        XCTAssertTrue(fleet.message?.contains("iPhone approval was interrupted") == true)
+        XCTAssertEqual(server.operations.filter { $0 == "start" }.count, 6)
+        XCTAssertFalse(server.operations.contains("finish"))
+    }
+
+    @MainActor func testRejectedAndInvalidTeslaCallbacksNeverRequestApprovalToFinish() async throws {
+        let store = try await dashboard()
+        let server = Fixture()
+        server.linked = false
+        let fleet = server.client(store)
+        await fleet.loadStatus()
+        for (reply, expected) in [
+            ("state=\(state)&error=cancelled", "returned without access"),
+            ("state=wrong&error=cancelled", "verify"),
+            ("state=wrong&code=synthetic", "verify"),
+            ("state=\(state)&code=one&code=two", "verify")
+        ] {
+            await fleet.connect { _ in try XCTUnwrap(URL(string: "atriumdrive://fleet/callback?" + reply)) }
+            XCTAssertTrue(fleet.message?.contains(expected) == true)
+        }
+        XCTAssertEqual(server.messages.count, 4)
+        XCTAssertFalse(server.operations.contains("finish"))
     }
 
     @MainActor func testEveryActionRequiresFreshApprovalOfTheSelectedValue() async throws {

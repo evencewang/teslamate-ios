@@ -94,7 +94,7 @@ final class DriveStore {
     }
 
     func resume() async {
-        guard connection != nil, !needsSignIn, signInURL == nil,
+        guard connection != nil, !needsSignIn, signInURL == nil, fleet?.busy != true,
               lastAttempt.map({ Date().timeIntervalSince($0) > 60 }) ?? true else { return }
         await refresh()
     }

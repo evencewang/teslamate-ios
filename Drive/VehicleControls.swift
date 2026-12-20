@@ -25,6 +25,40 @@ struct VehicleControls: View {
     }
 }
 
+@MainActor
+enum TeslaSignIn {
+    static func open(_ url: URL, in session: WebAuthenticationSession) async throws -> URL {
+        try await waitForWindow()
+        let callback: URL
+        if #available(iOS 17.4, *) {
+            callback = try await session.authenticate(using: url, callback: .customScheme("atriumdrive"),
+                                                       preferredBrowserSession: .ephemeral, additionalHeaderFields: [:])
+        } else {
+            callback = try await session.authenticate(using: url, callbackURLScheme: "atriumdrive",
+                                                       preferredBrowserSession: .ephemeral)
+        }
+        try await waitForWindow(onTimeout: .approvalInterrupted)
+        return callback
+    }
+
+    // Face ID and the browser can each finish while the app window is still inactive.
+    static func waitForWindow(timeout: Duration = .seconds(3), onTimeout: FleetFailure = .signInPresentation,
+                              ready: () -> Bool = {
+        UIApplication.shared.applicationState == .active &&
+        UIApplication.shared.connectedScenes.contains { scene in
+            scene.activationState == .foregroundActive && (scene as? UIWindowScene)?.keyWindow?.isHidden == false
+        }
+    }) async throws {
+        let deadline = ContinuousClock.now + timeout
+        repeat {
+            try Task.checkCancellation()
+            if ready() { return }
+            try await Task.sleep(for: .milliseconds(50))
+        } while ContinuousClock.now < deadline
+        throw onTimeout
+    }
+}
+
 private struct ControlsPage: View {
     let snapshot: Snapshot
     let fleet: FleetStore
@@ -95,11 +129,9 @@ private struct ControlsPage: View {
                     } else {
                         car.frame(height: 290).padding(.vertical, 16)
                         Button("Connect Tesla", systemImage: "link") {
+                            let session = browser
                             begin {
-                                await fleet.connect { url in
-                                    try await browser.authenticate(using: url, callbackURLScheme: "atriumdrive",
-                                                                   preferredBrowserSession: .ephemeral)
-                                }
+                                await fleet.connect { try await TeslaSignIn.open($0, in: session) }
                             }
                         }
                         .buttonStyle(.borderedProminent).controlSize(.large)

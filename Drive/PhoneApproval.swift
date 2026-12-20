@@ -99,26 +99,42 @@ nonisolated enum PhoneApproval {
         }
     }
 
+    static func authenticationFailure(_ error: Error) -> FleetFailure {
+        if Task.isCancelled || error is CancellationError { return .cancelled }
+        if let failure = error as? LAError {
+            switch failure.code {
+            case .userCancel: return .cancelled
+            case .systemCancel, .appCancel, .notInteractive: return .approvalInterrupted
+            default: return .approvalFailed
+            }
+        }
+        let failure = error as NSError
+        if failure.domain == NSOSStatusErrorDomain {
+            if failure.code == Int(errSecUserCanceled) { return .cancelled }
+            if failure.code == Int(errSecAuthFailed) { return .approvalFailed }
+        }
+        return .unavailable
+    }
+
     static func sign(_ message: Data, reason: String) async throws -> Data {
         guard SecureEnclave.isAvailable, !message.isEmpty, !reason.isEmpty else { throw FleetFailure.unavailable }
         let context = LAContext()
         context.touchIDAuthenticationAllowableReuseDuration = 0
         defer { context.invalidate() }
-        guard !Task.isCancelled,
-              (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) == true,
-              !Task.isCancelled else { throw FleetFailure.cancelled }
-        // Let the Secure Enclave enforce its own presence check using this same fresh context.
         do {
+            try Task.checkCancellation()
+            guard try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) else {
+                throw FleetFailure.approvalFailed
+            }
+            try Task.checkCancellation()
+            // The signing key also enforces user presence with this operation's context.
             let signature = try key(context: context, create: false).signature(for: message)
             try Task.checkCancellation()
             return signature.derRepresentation
+        } catch let failure as FleetFailure {
+            throw failure
         } catch {
-            let failure = error as NSError
-            if Task.isCancelled || error is LAError || (failure.domain == NSOSStatusErrorDomain &&
-                [Int(errSecAuthFailed), Int(errSecUserCanceled)].contains(failure.code)) {
-                throw FleetFailure.cancelled
-            }
-            throw FleetFailure.unavailable
+            throw authenticationFailure(error)
         }
     }
 }
