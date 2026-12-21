@@ -130,7 +130,7 @@ func TestReportRateLimits(t *testing.T) {
 			return nil, unavailable
 		}
 		return []string{"prices"}, nil
-	})
+	}, nil)
 	header := []string{scope}
 	request := func(key string, want int) {
 		r := httptest.NewRequest("POST", path, nil)

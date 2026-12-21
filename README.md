@@ -47,7 +47,9 @@ Open **Trends → Consumption reports** for the last completed week (Monday thro
 
 Enable report notifications individually in Settings. These are scheduled iPhone reminders. Tapping one opens its report without putting readings on the lock screen. The phone must have notification permission and the app must still be provisioned. Generic reminders continue during sign-in expiry. A tapped report waits for matching history after sign-in. A device-only Keychain marker associates reminders with the active vehicle without granting access. Disconnecting, switching sources or a confirmed loss of archive access clears the schedule. If the reporting zone changes, enable the reminders again.
 
-Suggested checks link to relevant readings. When an administrator explicitly enables [Bedrock prioritization](Server/README.md#optional-report-prioritization), the owner can request it for the most recent completed period. Only aggregate counts and eligible check names go to Bedrock. Data, calculations and local checks work without it. Suggestions never run actions.
+Suggested checks link to filtered readings. With [optional Bedrock support](Server/README.md#optional-report-prioritization), the owner can tap **Analyze with Bedrock** near the top of the latest completed weekly, monthly or annual report. A separate page shows a written takeaway, an explanation, the app’s own figures and relevant checks. **View analysis** reopens the in-memory result. Closing the app, changing account or changing the archive clears it. Demo previews use sample text offline.
+
+Written reports send totals for two periods, including distance, energy, charging, cost and coverage, to Bedrock Global. Processing may occur worldwide. The server omits dates, routes, vehicle identifiers and metrics based on a single reading. **Prioritize checks** is the older counts-only option. It ranks links and offers local explanations. Both require an explicit tap and may incur inference charges. The original report and checks work locally, including when AI is unavailable. Neither option runs vehicle actions.
 
 ### Odometer
 

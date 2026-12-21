@@ -315,7 +315,7 @@ private struct ChargeRing: View {
 }
 
 extension Snapshot {
-    fileprivate func historyCost(_ value: Double) -> String {
+    func historyCost(_ value: Double) -> String {
         editCosts == true ? cad(value) : value.formatted(.number.precision(.fractionLength(2...4)))
     }
 

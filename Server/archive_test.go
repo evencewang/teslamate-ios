@@ -26,6 +26,17 @@ func TestArchiveConfig(t *testing.T) {
 	if a := configuredArchive(nil); a == nil || a.advice != nil {
 		t.Fatal("pinned archive should have advice off by default")
 	}
+	const approved = "global.anthropic.claude-sonnet-5-5"
+	for _, tc := range []struct {
+		flag, model string
+		allowed     bool
+	}{{"1", approved, true}, {"0", approved, false}, {"1", "anthropic.claude-sonnet-5-5", false}, {"1", approved + "-other", false}} {
+		t.Setenv("DRIVE_ANALYSIS", tc.flag)
+		t.Setenv("BEDROCK_MODEL", tc.model)
+		if a := configuredArchive(nil); a == nil || a.analysis != tc.allowed {
+			t.Error("wrong model gate")
+		}
+	}
 }
 
 func TestArchiveAccess(t *testing.T) {
@@ -84,6 +95,19 @@ func TestArchiveAccess(t *testing.T) {
 		snapshot.Header().Get("X-Drive-Cost") != "CAD" || !strings.Contains(snapshot.Body.String(), `"locked":true`) {
 		t.Fatal("missing owner capabilities")
 	}
+	written := http.Header{"X-Drive-Analysis": {"1700000000"}, "X-Drive-Report": {"month"}, "X-Drive-Revision": {strings.Repeat("f", 64)}}
+	request(h, "POST", owner, "", written, 400)
+	a.analysis = true
+	if request(h, "GET", owner, "", nil, 200).Header().Get("X-Drive-Analysis") != "1" ||
+		request(h, "GET", other, "", nil, 200).Header().Get("X-Drive-Analysis") != "" {
+		t.Fatal("wrong analysis capability")
+	}
+	request(h, "POST", other, "", written, 403)
+	request(h, "POST", owner, "", written, 200)
+	request(h, "GET", owner, "", written, 400)
+	request(h, "POST", owner, "", http.Header{"X-Drive-Analysis": {"1700000000"}, "X-Drive-Report": {"month"}}, 400)
+	request(h, "POST", owner, "", http.Header{"X-Drive-Revision": {scope}, "X-Drive-Report": {"month"}}, 400)
+	a.analysis = false
 	page, report := http.Header{"X-Drive-Archive": {"0"}}, http.Header{"X-Drive-Report": {"week"}}
 	request(h, "GET", "", "", page, 401)
 	request(h, "POST", "", "", report, 401)

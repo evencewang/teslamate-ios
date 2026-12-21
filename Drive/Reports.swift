@@ -71,8 +71,75 @@ enum ReportTask: String, CaseIterable, Codable, Identifiable {
     var charging: Bool { self == .prices || self == .charging || self == .range }
 }
 
+struct ReportResult: Decodable, Equatable, Sendable {
+    let start: Int64
+    let summary: String?
+    let detail: String?
+    let tasks: [ReportTask]
+
+    static func decode(_ data: Data, for report: ConsumptionReport, written: Bool) throws -> Self {
+        guard let result = try? JSONDecoder().decode(Self.self, from: data),
+              result.tasks.count <= 2, !result.tasks.isEmpty || (written && report.tasks.isEmpty),
+              Set(result.tasks).count == result.tasks.count else { throw ReportFailure.invalid }
+        guard result.start == report.start,
+              result.tasks.allSatisfy(report.tasks.contains) else { throw ReportFailure.changed }
+        if written {
+            guard let summary = result.summary, let detail = result.detail,
+                  valid(summary, limit: 256), valid(detail, limit: 512), summary.lowercased() != detail.lowercased()
+            else { throw ReportFailure.invalid }
+        } else if result.summary != nil || result.detail != nil { throw ReportFailure.invalid }
+        return result
+    }
+
+    private static func valid(_ text: String, limit: Int) -> Bool {
+        (12...limit).contains(text.utf8.count)
+        && text.wholeMatch(of: /[A-Za-z][A-Za-z ,.'’()–—-]+[.!?]/) != nil
+        && text.firstMatch(of: /(?i:[a-z]\.[a-z]|https?|www|ABSK|unlock|passcode|password|vehicle command|api key|sign in|\b(?:disable|enable|alarm|lock|drive faster|brake|steer|start charging|stop charging|wake|autopilot|send|click|navigate|install|safety|accelerate|ignore|reset)\b)/) == nil
+    }
+}
+
+extension ConsumptionReport {
+    var start: Int64 { Int64(span.lowerBound.timeIntervalSince1970) }
+
+    func explanation(_ task: ReportTask) -> String {
+        let r = current
+        switch task {
+        case .prices:
+            return "\(r.charges - r.priced) of \(r.charges) charges have no price. Your recorded spending excludes them."
+        case .distance:
+            return "\(r.trips - r.measuredTrips) of \(r.trips) trips lack a measured distance. Estimated distances stay separate."
+        case .coverage:
+            return "\(r.measuredTrips - r.consumptionTrips) measured trips lack a usable energy estimate. They’re excluded from consumption."
+        case .usage:
+            return "Compare \(r.consumptionTrips) drives with energy estimates. Filter by distance to compare trips of similar length."
+        case .charging:
+            return "\(r.efficiencyCharges) charges include both battery and grid readings. Compare their efficiency."
+        case .range:
+            return "Review \(r.rangeCharges) charges ending at or above 50%. Each has a full-range estimate."
+        }
+    }
+}
+
+enum ReportFailure: Error, Equatable {
+    case invalid, offline, unavailable, changed, limited(Int), providerDelay
+
+    var message: String {
+        switch self {
+        case .invalid: "The reply was incomplete. Your original report is still available."
+        case .offline: "You’re offline. Reconnect to run the analysis."
+        case .unavailable: "Bedrock couldn’t finish the request. You can still use the report and local checks."
+        case .changed: "The report changed. Go back and refresh Trends before trying again."
+        case .providerDelay: "Bedrock didn’t return a usable analysis. Your report is still available. The server pauses repeat requests for up to an hour to limit charges."
+        case .limited(let seconds):
+            seconds < 60 ? "Another request is in progress. Try again in a moment."
+                         : "To limit charges, try again in about \(Duration.seconds(seconds).formatted(.units(allowed: [.minutes], width: .wide)))."
+        }
+    }
+}
+
 extension Reader {
-    func reportRequest(_ period: ReportPeriod, token: String?, scope: String) throws -> URLRequest {
+    func reportRequest(_ period: ReportPeriod, token: String?, scope: String,
+                       start: Int64? = nil, revision: String? = nil) throws -> URLRequest {
         guard source == .history, let token else { throw ReadFailure.signIn }
         guard scope.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw ReadFailure.unsupported }
         var request = try request(token: token)
@@ -80,17 +147,32 @@ extension Reader {
         request.httpMethod = "POST"
         request.timeoutInterval = 23
         request.setValue(period.rawValue, forHTTPHeaderField: "X-Drive-Report")
+        guard (start == nil) == (revision == nil) else { throw ReadFailure.unsupported }
+        if let start, let revision {
+            guard start > 0, revision.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw ReadFailure.unsupported }
+            request.setValue(revision, forHTTPHeaderField: "X-Drive-Revision")
+            request.setValue(String(start), forHTTPHeaderField: "X-Drive-Analysis")
+        }
         return request
     }
 
-    func suggestions(_ period: ReportPeriod, token: String, scope: String, for span: Range<Date>) async throws -> [ReportTask] {
-        struct Advice: Decodable { let start: Double; let tasks: [ReportTask] }
-        return try await perform(reportRequest(period, token: token, scope: scope)) { bytes, response in
-            let body = try await read(bytes, response: response, expected: url, type: "application/json", limit: 1024)
-            let result = try JSONDecoder().decode(Advice.self, from: body)
-            guard result.start == span.lowerBound.timeIntervalSince1970, (1...2).contains(result.tasks.count),
-                  Set(result.tasks).count == result.tasks.count else { throw ReadFailure.unsupported }
-            return result.tasks
+    func suggestions(_ report: ConsumptionReport, token: String, scope: String,
+                     written: Bool, revision: String) async throws -> ReportResult {
+        let request = try reportRequest(report.period, token: token, scope: scope,
+                                        start: written ? report.start : nil, revision: written ? revision : nil)
+        return try await perform(request) { bytes, response in
+            if let http = response as? HTTPURLResponse, http.url == url {
+                if http.statusCode == 409 { throw ReportFailure.changed }
+                if http.statusCode == 503, http.value(forHTTPHeaderField: "Retry-After") != nil {
+                    throw ReportFailure.providerDelay
+                }
+                if http.statusCode == 429 {
+                    let seconds = Int(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 3600
+                    throw ReportFailure.limited(max(1, min(3600, seconds)))
+                }
+            }
+            let body = try await read(bytes, response: response, expected: url, type: "application/json", limit: 2048)
+            return try ReportResult.decode(body, for: report, written: written)
         }
     }
 }
@@ -103,9 +185,13 @@ struct Reports: View {
     @Environment(\.dismiss) private var dismiss
     @State private var period: ReportPeriod
     @State private var prior = 1
-    @State private var advice = [ReportTask]()
-    @State private var waiting = false
-    @State private var failed = false
+    @State private var showAnalysis = false
+    @State private var request: Task<Void, Never>?
+    @State private var failure: ReportFailure?
+    @State private var demoRetry = false
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var waiting: Bool { request != nil }
 
     init(snapshot: Snapshot, checked: Date, link: ReportLink) {
         self.snapshot = snapshot
@@ -126,9 +212,9 @@ struct Reports: View {
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("report-period")
                     .disabled(waiting)
-                    .onChange(of: period) { prior = 1; resetAdvice() }
+                    .onChange(of: period) { prior = 1; failure = nil }
                     HStack {
-                        Button { prior += 1; resetAdvice() } label: {
+                        Button { prior += 1; failure = nil } label: {
                             Image(systemName: "chevron.left").frame(width: 44, height: 44)
                         }
                         .accessibilityLabel("Previous report")
@@ -138,7 +224,7 @@ struct Reports: View {
                             .font(.headline).multilineTextAlignment(.center)
                             .accessibilityIdentifier("report-dates")
                         Spacer(minLength: 3)
-                        Button { prior -= 1; resetAdvice() } label: {
+                        Button { prior -= 1; failure = nil } label: {
                             Image(systemName: "chevron.right").frame(width: 44, height: 44)
                         }
                         .accessibilityLabel("Next report")
@@ -153,9 +239,18 @@ struct Reports: View {
                         ContentUnavailableView("No recorded sessions", systemImage: "calendar",
                             description: Text("Choose a different report to see recorded activity."))
                     } else {
+                        analysisButton(report)
                         driving(report, selection)
                         charging(r, selection)
-                        if !report.tasks.isEmpty { suggestions(report, selection) }
+                        if !report.tasks.isEmpty {
+                            Divider()
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Suggested checks").font(.headline)
+                                ForEach(report.tasks.prefix(2)) { task in
+                                    sessions(task.title, selection, charging: task.charging, focus: task.focus)
+                                }
+                            }
+                        }
                     }
                     Text("Completed sessions in \(snapshot.timeZone.identifier). Driving energy is estimated from range change. Missing measurements are excluded and can affect the results.")
                         .font(.footnote).foregroundStyle(Color.detailText)
@@ -164,8 +259,13 @@ struct Reports: View {
             }
             .background(Color.driveCanvas.ignoresSafeArea())
             .navigationTitle("Consumption reports").navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(isPresented: $showAnalysis) { analysisPage(report, selection) }
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+        .onDisappear { request?.cancel() }
+        .onChange(of: store.archive?.version) { invalidate() }
+        .onChange(of: store.reading?.hasAnalysis) { invalidate() }
+        .onChange(of: store.reading?.hasAdvice) { invalidate() }
     }
 
     private func sessions(_ name: String, _ selection: HistoryPeriod, charging: Bool = false,
@@ -250,48 +350,218 @@ struct Reports: View {
         }
     }
 
-    @ViewBuilder private func suggestions(_ report: ConsumptionReport, _ selection: HistoryPeriod) -> some View {
-        Divider()
-        VStack(alignment: .leading, spacing: 4) {
-            Text(advice.isEmpty ? "Suggested checks" : "Prioritized by Bedrock").font(.headline)
-            ForEach(advice.isEmpty ? Array(report.tasks.prefix(2)) : advice) { task in
-                sessions(task.title, selection, charging: task.charging, focus: task.focus)
-            }
-            if snapshot.hasAdvice == true, !store.isDemo, store.reading?.hasAdvice == true,
-               report.span == period.interval(in: snapshot.historyCalendar, asOf: .now) {
-                if advice.isEmpty {
-                    Button("Prioritize with Bedrock") {
-                        waiting = true
-                        Task { await prioritize(report) }
+    private var written: Bool { store.isDemo || (snapshot.hasAnalysis == true && store.reading?.hasAnalysis == true) }
+
+    private func result(_ report: ConsumptionReport) -> ReportResult? {
+        guard let value = store.reportResults[report.period], value.start == report.start,
+              (value.summary != nil) == written else { return nil }
+        return value
+    }
+
+    @ViewBuilder private func analysisButton(_ report: ConsumptionReport) -> some View {
+        let authorized = snapshot.hasAdvice == true && store.reading?.hasAdvice == true
+        if (store.isDemo || authorized), written || !report.tasks.isEmpty,
+           report.span == report.period.interval(in: snapshot.historyCalendar, asOf: .now) {
+            let ready = result(report) != nil
+            let title = ready ? (written ? "View analysis" : "View priorities")
+                : store.isDemo ? "Preview analysis" : written ? "Analyze with Bedrock" : "Prioritize checks"
+            VStack(alignment: .leading, spacing: 7) {
+                Button {
+                    showAnalysis = true
+                    if !ready && !waiting { run(report) }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: ready ? "checkmark.circle" : "text.magnifyingglass")
+                        Text(waiting ? "Analyzing…" : title).font(.body.weight(.semibold))
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.forward").font(.footnote.weight(.medium))
                     }
-                    .frame(minHeight: 44)
-                    .disabled(waiting || failed)
-                    if waiting { ProgressView() }
-                    Text(failed ? "Suggestions unavailable. Showing local checks." : "Sends anonymous counts to Amazon Bedrock. An API charge may apply.")
+                    .padding(.horizontal, 14).frame(minHeight: 50)
+                    .background(Color.accentColor.opacity(0.10), in: .rect(cornerRadius: 12))
+                    .contentShape(.rect)
+                }
+                .accessibilityLabel(waiting ? "Analyzing…" : title)
+                .accessibilityIdentifier("report-analyze")
+                if !ready && !waiting {
+                    Text(store.isDemo ? "Sample explanation · No network request"
+                         : written ? "Sends distance, energy, charging, cost and coverage totals for this and the previous period to Bedrock Global. No locations or identifiers. Charges may apply."
+                         : "Sends seven counts to Bedrock to rank checks. No written analysis. Charges may apply.")
                         .font(.footnote).foregroundStyle(Color.detailText)
                 }
             }
         }
     }
 
-    private func resetAdvice() { advice = []; failed = false }
+    private func analysisPage(_ report: ConsumptionReport, _ selection: HistoryPeriod) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text(selection.label(in: snapshot.historyCalendar))
+                    .font(.subheadline.weight(.medium)).foregroundStyle(Color.detailText)
+                if let answer = result(report) {
+                    if let summary = answer.summary, let detail = answer.detail {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(verbatim: summary).font(.title2.weight(.semibold))
+                                .accessibilityAddTraits(.isHeader).accessibilityIdentifier("report-takeaway")
+                            Text(verbatim: detail).accessibilityIdentifier("report-explanation")
+                        }
+                    }
+                    evidence(report)
+                    if !answer.tasks.isEmpty {
+                        Divider()
+                        Text(written ? "What to check" : "Prioritized by Bedrock").font(.headline)
+                        ForEach(answer.tasks) { task in
+                            VStack(alignment: .leading, spacing: 0) {
+                                sessions(task.title, selection, charging: task.charging, focus: task.focus)
+                                    .accessibilityIdentifier("report-check-" + task.rawValue)
+                                Text(report.explanation(task)).font(.subheadline).foregroundStyle(Color.detailText)
+                            }
+                        }
+                    }
+                    Text(store.isDemo ? "Demo data · Sample text only"
+                         : written ? "Written by Amazon Bedrock. Check the figures in your report. AI can make mistakes."
+                         : "Bedrock selected these checks. Your iPhone calculated the figures and explanations.")
+                        .font(.footnote).foregroundStyle(Color.detailText)
+                } else if waiting {
+                    ProgressView(written ? "Analyzing your report…" : "Prioritizing checks…")
+                        .frame(maxWidth: .infinity, minHeight: 150)
+                        .accessibilityIdentifier("report-progress")
+                } else {
+                    let problem = failure ?? .changed
+                    Text(written ? "Analysis unavailable" : "Priorities unavailable")
+                        .font(.title2.weight(.semibold)).accessibilityIdentifier("report-error")
+                    Text(problem.message)
+                    if problem != .changed {
+                        Button("Try again") { run(report) }
+                            .buttonStyle(.borderedProminent)
+                            .frame(minHeight: 44).accessibilityIdentifier("retry-analysis")
+                    }
+                    Button("Back to report") { showAnalysis = false }.frame(minHeight: 44)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 20).padding(.vertical, 16)
+        }
+        .background(Color.driveCanvas.ignoresSafeArea())
+        .navigationTitle(written ? "Report analysis" : "Priorities")
+        .navigationBarTitleDisplayMode(.inline)
+    }
 
-    private func prioritize(_ report: ConsumptionReport) async {
-        defer { waiting = false }
-        guard let connection = store.connection, let token = connection.validToken,
-              let scope = snapshot.archiveScope, scope == store.reading?.archiveScope else { failed = true; return }
-        do {
-            let result = try await Reader(address: connection.host, source: connection.source)
-                .suggestions(report.period, token: token, scope: scope, for: report.span)
-            guard store.connection?.validToken == token, scope == store.reading?.archiveScope,
-                  result.allSatisfy(report.tasks.contains) else {
-                failed = true
+    private func evidence(_ report: ConsumptionReport) -> some View {
+        let r = report.current
+        return VStack(alignment: .leading, spacing: 8) {
+            if r.trips > 0 {
+                let multiplier = snapshot.unit == "mi" ? 1.609344 : 1.0
+                let unit = "Wh/\(snapshot.unit)"
+                metricRow("Est. consumption", quantity(r.consumptionWhKm.map { $0 * multiplier }, unit: unit, precision: 0))
+                if report.comparable {
+                    let prior = report.previous.consumptionWhKm.map { $0 * multiplier }
+                    metricRow("Previous \(report.period.rawValue)", quantity(prior, unit: unit, precision: 0))
+                }
+                metricRow("Measured distance", quantity(snapshot.distance(r.measuredTrips > 0 ? r.measuredKm : nil), unit: snapshot.unit))
+                if let change = report.energyChange {
+                    metricRow("From distance", delta(change.distance))
+                    metricRow("From consumption", delta(change.consumption))
+                }
+                Text("Energy estimates for \(r.consumptionTrips) of \(r.trips) trips")
+                    .font(.footnote).foregroundStyle(Color.detailText)
+            }
+            if r.charges > 0 {
+                metricRow("Energy added", quantity(r.addedCharges > 0 ? r.added : nil, unit: "kWh"))
+                metricRow("Known cost", r.cost.map(snapshot.historyCost) ?? "Unavailable")
+                Text("\(r.priced) of \(r.charges) charges priced · Energy recorded for \(r.addedCharges)")
+                    .font(.footnote).foregroundStyle(Color.detailText)
+            }
+            if report.partial { Text("Partial period").font(.footnote).foregroundStyle(Color.detailText) }
+        }
+        .padding(14).background(Color.primary.opacity(0.05), in: .rect(cornerRadius: 12))
+    }
+
+    private func invalidate() {
+        request?.cancel()
+        request = nil
+        failure = showAnalysis ? .changed : nil
+    }
+
+    private func run(_ report: ConsumptionReport) {
+        guard !waiting else { return }
+        failure = nil
+        let session = store.sessionID
+        let revision = store.archive?.version
+        let wantsText = written
+        request = Task {
+            defer {
+                if !Task.isCancelled {
+                    request = nil
+                    if showAnalysis && scenePhase == .active {
+                        UIAccessibility.post(notification: .announcement,
+                                             argument: failure == nil ? "Results ready" : "Results unavailable")
+                    }
+                }
+            }
+            guard !Task.isCancelled, store.sessionID == session, store.archive?.version == revision,
+                  written == wantsText else { return }
+            if store.isDemo {
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("-reportFailure") && !demoRetry {
+                    demoRetry = true
+                    failure = .offline
+                    return
+                }
+                #endif
+                store.remember(report.preview, for: report.period)
                 return
             }
-            advice = result
-        } catch ReadFailure.signIn {
-            store.rejectedSession(token)
-            failed = true
-        } catch { failed = true }
+            guard let connection = store.connection, let token = connection.validToken,
+                  let scope = snapshot.archiveScope, scope == store.reading?.archiveScope,
+                  scope == store.archive?.scope, store.reading?.hasAdvice == true, let revision,
+                  !store.loadingHistory, checked == store.checkedAt, checked == store.archive?.checked,
+                  checked >= report.span.upperBound,
+                  report.span == report.period.interval(in: snapshot.historyCalendar, asOf: .now)
+            else { failure = .changed; return }
+            do {
+                let reader = try Reader(address: connection.host, source: connection.source)
+                let value = try await reader.suggestions(report, token: token, scope: scope,
+                                                         written: wantsText, revision: revision)
+                guard !Task.isCancelled, store.sessionID == session else { return }
+                guard store.connection?.validToken == token,
+                      store.archive?.version == revision, scope == store.reading?.archiveScope,
+                      store.reading?.hasAdvice == true, written == wantsText,
+                      report.span == report.period.interval(in: snapshot.historyCalendar, asOf: .now)
+                else { failure = .changed; return }
+                store.remember(value, for: report.period)
+            } catch {
+                guard !Task.isCancelled, store.sessionID == session else { return }
+                if case ReadFailure.signIn = error { store.rejectedSession(token) }
+                if case ReadFailure.offline = error { failure = .offline }
+                else { failure = (error as? ReportFailure) ?? .unavailable }
+            }
+        }
+    }
+}
+
+private extension ConsumptionReport {
+    var preview: ReportResult {
+        let overview: String
+        let detail: String
+        if let change = energyChange {
+            let net = change.distance + change.consumption
+            overview = abs(net) < 0.05 ? "Estimated driving energy held steady."
+                : net > 0 ? "Estimated driving energy went up." : "Estimated driving energy went down."
+            if abs(change.distance) > abs(change.consumption) {
+                detail = (change.distance > 0 ? "You drove farther." : "You drove less.")
+                    + " The change in distance had a bigger effect than the change in efficiency."
+            } else if abs(change.distance) < abs(change.consumption) {
+                detail = (change.consumption > 0 ? "It took more energy to cover the same distance." : "It took less energy to cover the same distance.")
+                    + " Compare trips of similar length to see how consumption varied."
+            } else {
+                detail = "Distance and efficiency had equal effects on energy use. Compare trips of similar length to see the difference in consumption."
+            }
+        } else {
+            overview = "Check the coverage before comparing energy use."
+            detail = "There isn’t enough matched driving data for a complete comparison. Start with the readings available for this period."
+        }
+        return ReportResult(start: start, summary: overview, detail: detail, tasks: Array(tasks.prefix(2)))
     }
 }

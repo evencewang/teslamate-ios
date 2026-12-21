@@ -16,6 +16,7 @@ type archiveReader struct {
 	snapshot    func(context.Context) ([]byte, string, error)
 	read        func(context.Context, int64) ([]byte, error)
 	advice      http.HandlerFunc
+	analysis    bool
 }
 
 func configuredArchive(db *sql.DB) *archiveReader {
@@ -23,7 +24,8 @@ func configuredArchive(db *sql.DB) *archiveReader {
 	if os.Getenv("DRIVE_ARCHIVE") != "1" || !hexSecret.MatchString(owner) {
 		return nil
 	}
-	a := &archiveReader{emailDigest: owner, advice: configuredAdvice(db)}
+	a := &archiveReader{emailDigest: owner, analysis: os.Getenv("DRIVE_ANALYSIS") == "1" && os.Getenv("BEDROCK_MODEL") == "global.anthropic.claude-sonnet-5-5"}
+	a.advice = configuredAdvice(db, a.analysis)
 	a.snapshot = func(ctx context.Context) ([]byte, string, error) {
 		var payload []byte
 		var scope string

@@ -17,6 +17,7 @@ final class DriveStore {
     private(set) var archive: Archive?
     private(set) var history: Snapshot?
     private(set) var historyMessage: String?
+    private(set) var reportResults = [ReportPeriod: ReportResult]()
     private(set) var loadingHistory = false
     private let historyFile: HistoryFile
     private let clearAlerts: () -> Void
@@ -178,6 +179,7 @@ final class DriveStore {
     private func clearArchive() {
         cancelHistoryLoad()
         sessionID = UUID()
+        reportResults.removeAll()
         archive = nil
         history = nil
         historyMessage = nil
@@ -215,7 +217,14 @@ final class DriveStore {
         }
     }
 
+    func remember(_ result: ReportResult, for period: ReportPeriod) {
+        reportResults[period] = result
+    }
+
     private func install(_ copy: Archive, on snapshot: Snapshot) {
+        if copy.version == nil || copy.version != archive?.version || copy.scope != archive?.scope {
+            reportResults.removeAll()
+        }
         archive = copy
         history = copy.applying(to: snapshot)
         if let key = connection?.historyKey {
@@ -352,6 +361,7 @@ final class DriveStore {
                 clearArchive()
                 current.historyKey = nil
             }
+            if snapshot.hasAdvice != true || snapshot.hasAnalysis != reading?.hasAnalysis { reportResults.removeAll() }
             current.update(with: snapshot, at: now)
             connection = current
             source = current.source

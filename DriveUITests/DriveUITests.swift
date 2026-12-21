@@ -172,6 +172,73 @@ import XCTest
         XCTAssertFalse(app.alerts.firstMatch.exists)
     }
 
+    func testAnalysisShowsTextEvenWhenTheChecksStayTheSame() throws {
+        launch("trips")
+        app.tabBars.buttons["Trends"].tap()
+        app.buttons["consumption-reports"].tap()
+        app.buttons["Monthly"].tap()
+        let analyze = app.buttons["report-analyze"]
+        XCTAssertTrue(analyze.waitForExistence(timeout: 6))
+        let dates = app.staticTexts["report-dates"].label
+        analyze.tap()
+        let bar = app.navigationBars["Report analysis"]
+        let title = app.staticTexts["report-takeaway"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[dates].exists)
+        let explanation = app.staticTexts["report-explanation"]
+        XCTAssertTrue(explanation.exists)
+        XCTAssertGreaterThan(explanation.label.count, 40)
+        XCTAssertGreaterThanOrEqual(title.frame.minY, bar.frame.maxY - 2)
+        try app.performAccessibilityAudit(for: [.textClipped, .hitRegion, .sufficientElementDescription, .trait])
+        let value = title.label
+        let check = app.buttons["report-check-prices"]
+        for _ in 0..<3 where !check.isHittable { app.swipeUp() }
+        check.tap()
+        XCTAssertTrue(app.navigationBars["Charges"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["history-clear-filter"].exists)
+        XCTAssertEqual(app.buttons["history-period"].label, dates)
+        app.navigationBars["Charges"].buttons.firstMatch.tap()
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        bar.buttons.firstMatch.tap()
+        XCTAssertTrue(analyze.waitForExistence(timeout: 4))
+        XCTAssertEqual(analyze.label, "View analysis")
+        analyze.tap()
+        XCTAssertEqual(title.label, value)
+        bar.buttons.firstMatch.tap()
+        app.buttons["Weekly"].tap()
+        XCTAssertNotEqual(analyze.label, "View analysis")
+        app.buttons["Monthly"].tap()
+        XCTAssertEqual(analyze.label, "View analysis")
+        app.navigationBars["Consumption reports"].buttons["Done"].tap()
+        app.buttons["consumption-reports"].tap()
+        app.buttons["Monthly"].tap()
+        XCTAssertEqual(analyze.label, "View analysis")
+    }
+
+    func testAnalysisErrorRetriesAtLargeTextSize() {
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_CA", "-example", "trips",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+                               "-reportFailure"]
+        app.launch()
+        app.tabBars.buttons["Trends"].tap()
+        app.buttons["consumption-reports"].tap()
+        let button = app.buttons["report-analyze"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        for _ in 0..<2 where !button.isHittable { app.swipeUp() }
+        button.tap()
+        XCTAssertTrue(app.staticTexts["report-error"].waitForExistence(timeout: 5))
+        let retry = app.buttons["retry-analysis"]
+        for _ in 0..<3 where !retry.isHittable { app.swipeUp() }
+        retry.tap()
+        let title = app.staticTexts["report-takeaway"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["report-error"].exists)
+        XCTAssertGreaterThanOrEqual(title.frame.minX, app.frame.minX)
+        XCTAssertLessThanOrEqual(title.frame.maxX, app.frame.maxX + 1)
+        XCTAssertLessThanOrEqual(title.frame.maxY, app.staticTexts["report-explanation"].frame.minY)
+    }
+
     func testVehicleProportionsOnOverviewAndCharging() throws {
         let initial = XCUIDevice.shared.orientation
         XCUIDevice.shared.orientation = .portrait
@@ -255,9 +322,11 @@ import XCTest
                 let split = rows.allElementsBoundByIndex.first { $0.frame.intersects(bar) }
                 let bottom = split?.frame.minY ?? bar.minY
                 var obscured = Set<String>()
-                let checks: XCUIAccessibilityAuditType = [.contrast, .textClipped, .hitRegion,
-                                                           .sufficientElementDescription, .trait]
-                try app.performAccessibilityAudit(for: pass == 0 ? checks : .contrast) { issue in
+                if pass == 0 {
+                    try app.performAccessibilityAudit(for: [.textClipped, .hitRegion, .sufficientElementDescription, .trait])
+                }
+                // Audit contrast separately so XCTest can identify labels beneath the system bars.
+                try app.performAccessibilityAudit(for: .contrast) { issue in
                     guard issue.auditType == .contrast, let text = issue.element, text.elementType == .staticText,
                           text.frame.minY < top || text.frame.maxY >= bottom else { return false }
                     obscured.insert(text.label)

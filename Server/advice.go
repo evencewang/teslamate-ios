@@ -10,13 +10,13 @@ import (
 	"net/http"
 	"os"
 	"regexp"
-	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// No dates, identifiers, prices, routes or client-supplied text enter the model request.
+// Legacy prioritization sends only these counts and eligible task names.
 type reportCounts struct {
 	Trips       int `json:"trips"`
 	Measured    int `json:"measuredTrips"`
@@ -97,26 +97,13 @@ func newBedrock(region, model, key string) *bedrock {
 // A fixed schema avoids creating a different provider grammar for every set of counts.
 const choiceSchema = `{"type":"object","properties":{"tasks":{"type":"array","minItems":1,"items":{"type":"string","enum":["prices","distance","coverage","usage","charging","range"]}}},"required":["tasks"],"additionalProperties":false}`
 
-func (b *bedrock) recommend(ctx context.Context, counts reportCounts) ([]string, error) {
-	choices := counts.choices()
-	if len(choices) == 0 {
-		return nil, unavailable
-	}
-	input, _ := json.Marshal(struct {
-		Counts   reportCounts
-		Eligible []string
-	}{counts, choices})
-	prompt := "Select up to two useful report follow-ups, in priority order, only from Eligible. " +
-		"prices: review unpriced sessions, distance: review missing km, coverage: check missing energy, " +
-		"usage: compare driving consumption, charging: compare grid to battery, range: review projected full range. " +
-		"Prioritize material data gaps. Use only these aggregate counts. Return tasks as an array of one or two unique eligible IDs only. " +
-		string(input)
+func (b *bedrock) converse(ctx context.Context, prompt, name, schema string, budget int) (*json.Decoder, error) {
 	payload := map[string]any{
 		"messages":        []any{map[string]any{"role": "user", "content": []any{map[string]string{"text": prompt}}}},
-		"inferenceConfig": map[string]int{"maxTokens": 96},
+		"inferenceConfig": map[string]int{"maxTokens": budget},
 		"outputConfig": map[string]any{"textFormat": map[string]any{
 			"type":      "json_schema",
-			"structure": map[string]any{"jsonSchema": map[string]string{"name": "report_checks", "schema": choiceSchema}},
+			"structure": map[string]any{"jsonSchema": map[string]string{"name": name, "schema": schema}},
 		}},
 	}
 	// Sonnet 5.5 defaults to adaptive thinking. Keep this tool-free reply within its JSON budget.
@@ -149,42 +136,55 @@ func (b *bedrock) recommend(ctx context.Context, counts reportCounts) ([]string,
 		envelope.StopReason != "end_turn" || len(envelope.Output.Message.Content) != 1 {
 		return nil, unavailable
 	}
-	// Read exactly one member. A map would silently accept duplicate task keys.
-	d := json.NewDecoder(strings.NewReader(envelope.Output.Message.Content[0].Text))
-	start, err := d.Token()
-	if err != nil || start != json.Delim('{') {
+	return json.NewDecoder(strings.NewReader(envelope.Output.Message.Content[0].Text)), nil
+}
+
+const checkDescriptions = "prices: review unpriced sessions, distance: review missing km, coverage: check missing energy, " +
+	"usage: compare driving consumption, charging: compare grid to battery, range: review projected full range. "
+
+func (b *bedrock) recommend(ctx context.Context, counts reportCounts) ([]string, error) {
+	choices := counts.choices()
+	if len(choices) == 0 {
 		return nil, unavailable
 	}
-	key, err := d.Token()
-	var ids []string
-	if err != nil || key != "tasks" || d.Decode(&ids) != nil || len(ids) < 1 || len(ids) > 2 {
-		return nil, unavailable
+	input, _ := json.Marshal(struct {
+		Counts   reportCounts
+		Eligible []string
+	}{counts, choices})
+	prompt := "Select up to two useful report follow-ups, in priority order, only from Eligible. " +
+		checkDescriptions +
+		"Prioritize material data gaps. Use only these aggregate counts. Return tasks as an array of one or two unique eligible IDs only. " +
+		string(input)
+	d, err := b.converse(ctx, prompt, "report_checks", choiceSchema, 96)
+	if err != nil {
+		return nil, err
 	}
-	end, err := d.Token()
-	if err != nil || end != json.Delim('}') || d.Decode(new(any)) != io.EOF {
-		return nil, unavailable
-	}
-	for i, id := range ids {
-		if !slices.Contains(choices, id) || slices.Contains(ids[:i], id) {
-			return nil, unavailable
-		}
-	}
-	return ids, nil
+	result, err := parseAdvice(d, choices, false)
+	return result.Tasks, err
 }
 
 type adviceResult struct {
-	Start int64    `json:"start"`
-	Tasks []string `json:"tasks"`
+	Start   int64    `json:"start"`
+	Tasks   []string `json:"tasks"`
+	Summary string   `json:"summary,omitempty"`
+	Detail  string   `json:"detail,omitempty"`
+}
+
+type adviceInput struct {
+	start    int64
+	scope    string
+	counts   reportCounts
+	evidence reportEvidence
+	written  bool
 }
 
 type adviceEntry struct {
-	scope     string
+	input     adviceInput
 	result    adviceResult
 	attempted time.Time
-	counts    reportCounts
 }
 
-func configuredAdvice(db *sql.DB) http.HandlerFunc {
+func configuredAdvice(db *sql.DB, written bool) http.HandlerFunc {
 	if os.Getenv("DRIVE_ADVICE") != "1" {
 		return nil
 	}
@@ -196,51 +196,86 @@ func configuredAdvice(db *sql.DB) http.HandlerFunc {
 	if b == nil {
 		return nil
 	}
+	var analysis *analysisService
+	if written {
+		analysis = &analysisService{func(ctx context.Context, period, scope string, start int64, revision string) (reportEvidence, error) {
+			return readEvidence(ctx, db, period, scope, start, revision)
+		}, b.analyze}
+	}
 	return adviceHandler(func(ctx context.Context, period, scope string) (int64, reportCounts, error) {
 		var start int64
 		var r reportCounts
 		err := db.QueryRowContext(ctx, reportQuery, period, scope).Scan(&start, &r.Trips, &r.Measured, &r.Consumption, &r.Charges, &r.Priced, &r.Paired, &r.Range)
 		return start, r, err
-	}, b.recommend)
+	}, b.recommend, analysis)
 }
 
-// The only cache keys are the three allowed periods. Bound retries even when the provider is unavailable.
+// Both generations share one provider budget per period.
 func adviceHandler(read func(context.Context, string, string) (int64, reportCounts, error),
-	suggest func(context.Context, reportCounts) ([]string, error)) http.HandlerFunc {
+	suggest func(context.Context, reportCounts) ([]string, error), analysis *analysisService) http.HandlerFunc {
 	var lock sync.Mutex
 	entries := make(map[string]adviceEntry)
 	return func(w http.ResponseWriter, r *http.Request) {
 		period := r.Header.Get("X-Drive-Report")
 		scopes := r.Header.Values("X-Drive-Scope")
-		if len(scopes) != 1 || !hexSecret.MatchString(scopes[0]) ||
+		starts := r.Header.Values("X-Drive-Analysis")
+		revisions := r.Header.Values("X-Drive-Revision")
+		if len(scopes) != 1 || !hexSecret.MatchString(scopes[0]) || len(starts) != len(revisions) ||
 			(period != "week" && period != "month" && period != "year") {
 			w.WriteHeader(400)
 			return
 		}
+		input := adviceInput{scope: scopes[0], written: len(starts) > 0}
+		if input.written {
+			start, err := strconv.ParseInt(starts[0], 10, 64)
+			if analysis == nil || len(starts) != 1 || !hexSecret.MatchString(revisions[0]) || err != nil || start <= 0 || strconv.FormatInt(start, 10) != starts[0] {
+				w.WriteHeader(400)
+				return
+			}
+			input.start = start
+		}
 		if !lock.TryLock() {
+			w.Header().Set("Retry-After", "5")
 			w.WriteHeader(429)
 			return
 		}
 		defer lock.Unlock()
-		start, counts, err := read(r.Context(), period, scopes[0])
-		if err != nil || start <= 0 || len(counts.choices()) == 0 {
+		var err error
+		if input.written {
+			input.evidence, err = analysis.read(r.Context(), period, input.scope, input.start, revisions[0])
+			if errors.Is(err, sql.ErrNoRows) {
+				w.WriteHeader(409)
+				return
+			}
+			input.counts = input.evidence.Current.reportCounts
+		} else {
+			input.start, input.counts, err = read(r.Context(), period, input.scope)
+		}
+		if err != nil || input.start <= 0 || input.counts.Trips+input.counts.Charges == 0 ||
+			(!input.written && len(input.counts.choices()) == 0) {
 			w.WriteHeader(503)
 			return
 		}
 		entry := entries[period]
-		if entry.scope != scopes[0] || entry.result.Start != start || entry.counts != counts || len(entry.result.Tasks) == 0 {
-			if time.Since(entry.attempted) < time.Hour {
+		if entry.input != input || entry.result.Start == 0 {
+			if remaining := time.Hour - time.Since(entry.attempted); remaining > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(1+int(remaining/time.Second)))
 				w.WriteHeader(429)
 				return
 			}
-			entry = adviceEntry{scope: scopes[0], attempted: time.Now(), counts: counts, result: adviceResult{Start: start}}
+			entry = adviceEntry{input: input, attempted: time.Now()}
 			entries[period] = entry
-			tasks, err := suggest(r.Context(), counts)
+			if input.written {
+				entry.result, err = analysis.write(r.Context(), input.evidence)
+			} else {
+				entry.result.Tasks, err = suggest(r.Context(), input.counts)
+			}
 			if err != nil {
+				w.Header().Set("Retry-After", "3600")
 				w.WriteHeader(503)
 				return
 			}
-			entry.result.Tasks = tasks
+			entry.result.Start = input.start
 			entries[period] = entry
 		}
 		w.Header().Set("Content-Type", "application/json")

@@ -75,7 +75,9 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 		canEdit := editor != nil && identity != "" && identity == editor.emailDigest
 		canRead := archive != nil && identity != "" && archive.emailDigest == identity
 		offsets, periods := r.Header.Values("X-Drive-Archive"), r.Header.Values("X-Drive-Report")
-		if (len(offsets) > 0 && !get) || (len(periods) > 0 && !report) {
+		analysis := r.Header.Values("X-Drive-Analysis")
+		revisions := r.Header.Values("X-Drive-Revision")
+		if len(analysis) != len(revisions) || (len(offsets) > 0 && !get) || (len(periods) > 0 && !report) || (len(analysis) > 0 && !report) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -84,7 +86,8 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
-			if len(periods) != 1 || (periods[0] != "week" && periods[0] != "month" && periods[0] != "year") {
+			if (len(analysis) > 0 && (!archive.analysis || len(analysis) != 1)) ||
+				len(periods) != 1 || (periods[0] != "week" && periods[0] != "month" && periods[0] != "year") {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -129,6 +132,9 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 			w.Header().Set("X-Drive-Scope", scope)
 			if adviceEnabled {
 				w.Header().Set("X-Drive-Advice", "1")
+				if archive.analysis {
+					w.Header().Set("X-Drive-Analysis", "1")
+				}
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")

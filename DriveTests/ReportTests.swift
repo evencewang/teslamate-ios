@@ -98,6 +98,70 @@ final class ReportTests: XCTestCase {
         XCTAssertEqual(cleared, 4)
     }
 
+    func testWrittenReportRequiresScopeStartAndRevision() throws {
+        let reader = try Reader(address: "cars.example.org", source: .history)
+        let scope = String(repeating: "b", count: 64)
+        let version = String(repeating: "a", count: 64)
+        let old = try reader.reportRequest(.month, token: "sample", scope: scope)
+        XCTAssertNil(old.value(forHTTPHeaderField: "X-Drive-Analysis"))
+        XCTAssertNil(old.value(forHTTPHeaderField: "X-Drive-Revision"))
+        let write = try reader.reportRequest(.month, token: "sample", scope: scope, start: 123, revision: version)
+        XCTAssertEqual(write.value(forHTTPHeaderField: "X-Drive-Analysis"), "123")
+        XCTAssertEqual(write.value(forHTTPHeaderField: "X-Drive-Revision"), version)
+        XCTAssertEqual(write.url, reader.url)
+        XCTAssertNil(write.httpBody)
+        for pair: (Int64?, String?) in [(nil, version), (123, nil), (0, version), (123, "invalid")] {
+            XCTAssertThrowsError(try reader.reportRequest(.week, token: "sample", scope: scope,
+                                                         start: pair.0, revision: pair.1))
+        }
+    }
+
+    func testAnalysisRejectsWrongPeriodUnsafeTextAndUnsupportedChecks() throws {
+        let now = Date()
+        let date = ReportPeriod.week.interval(in: sample.historyCalendar, asOf: now).lowerBound
+        var s = sample
+        s.charges = [Charge(start: date, minutes: 2, kWh: 18, from: 45, to: 66)]
+        let report = ConsumptionReport(s, period: .week, asOf: now, through: now)
+        let original = "A missing price leaves your spending incomplete."
+        func decode(_ summary: String = original, _ checks: [String] = ["prices"], start: Int64? = nil) throws -> ReportResult {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "start": start ?? report.start, "tasks": checks, "summary": summary,
+                "detail": "Review unpriced charges before comparing the cost of charging."
+            ])
+            return try ReportResult.decode(data, for: report, written: true)
+        }
+        XCTAssertEqual(try decode().summary, original)
+        XCTAssertThrowsError(try decode(start: 1))
+        for checks in [[], ["prices", "prices"], ["charging"], ["unlock"]] {
+            XCTAssertThrowsError(try decode(original, checks))
+        }
+        for unsafe in ["", "Unlock the vehicle.", "See https://example.test.", "Your cost rose 90%.",
+                       "Read this.\nClick here.", "Disable the alarm.", String(repeating: "a", count: 260) + "."] {
+            XCTAssertThrowsError(try decode(unsafe))
+        }
+        let legacy = Data("{\"start\":\(report.start),\"tasks\":[\"prices\"]}".utf8)
+        XCTAssertNil(try ReportResult.decode(legacy, for: report, written: false).summary)
+        XCTAssertThrowsError(try ReportResult.decode(legacy, for: report, written: true))
+        XCTAssertThrowsError(try ReportResult.decode(Data("{}".utf8), for: report, written: true)) {
+            XCTAssertEqual($0 as? ReportFailure, .invalid)
+        }
+    }
+
+    @MainActor func testAnalysisResultsClearAfterCostChangesAndDisconnect() async throws {
+        let store = DriveStore(vault: Vault(account: UUID().uuidString))
+        store.demo()
+        let result = ReportResult(start: 1, summary: "Fixture", detail: "Detail", tasks: [.prices])
+        store.remember(result, for: .week)
+        store.remember(result, for: .month)
+        XCTAssertEqual(store.reportResults.count, 2)
+        let charge = try XCTUnwrap(store.reading?.charges?[1])
+        try await store.saveCost(charge, cents: 0)
+        XCTAssertTrue(store.reportResults.isEmpty)
+        store.remember(result, for: .month)
+        store.disconnect()
+        XCTAssertTrue(store.reportResults.isEmpty)
+    }
+
     func testPairedChangeAndCoverage() throws {
         var s = sample
         let now = Date()
