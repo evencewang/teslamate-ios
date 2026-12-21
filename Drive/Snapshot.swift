@@ -26,6 +26,8 @@ struct Snapshot: Codable, Equatable, Sendable {
     var hasAnalysis: Bool?
     var canReanalyze: Bool?
     var hasReports: Bool?
+    var hasCurrentDrive: Bool?
+    var currentDrive: CurrentDrive?
     var controlsCarID: Int?
     var status: VehicleStatus?
 
@@ -58,6 +60,8 @@ struct Snapshot: Codable, Equatable, Sendable {
         result.hasAnalysis = nil
         result.canReanalyze = nil
         result.hasReports = nil
+        result.hasCurrentDrive = nil
+        result.currentDrive = nil
         result.controlsCarID = nil
         result.status = nil
         return result
@@ -77,6 +81,7 @@ struct Snapshot: Codable, Equatable, Sendable {
               zip(months, months.dropFirst()).allSatisfy({ $0.month < $1.month }),
               snapshot.totals?.valid != false, snapshot.vehicle?.valid != false,
               snapshot.odometer?.valid != false, snapshot.editCosts == nil,
+              snapshot.currentDrive == nil, snapshot.hasCurrentDrive == nil,
               snapshot.hasArchive == nil, snapshot.hasAdvice == nil, snapshot.hasAnalysis == nil,
               snapshot.canReanalyze == nil, snapshot.hasReports == nil, snapshot.archiveScope == nil,
               (1...Int(Int32.max)).contains(snapshot.controlsCarID ?? 1),

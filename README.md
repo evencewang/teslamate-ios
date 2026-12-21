@@ -33,6 +33,14 @@ Standard shows usable charge when TeslaMate reports a cold-weather reduction. Th
 
 In **Settings → Display units**, choose km or mi, °C or °F, and bar or psi independently. Each setting defaults to TeslaMate’s preference. These choices affect only this device.
 
+### Drive in progress
+
+With [owner-only drive progress](Server/README.md#optional-drive-in-progress), **Overview** and unfiltered **Trips** for a period including today show the current drive. Distance, elapsed time and speed reflect the last matching TeslaMate reading. Battery change, estimated net energy and consumption appear as measurements become available. Tap the recovery or acceleration row for motion details. A measured zero is shown only when the readings support it.
+
+The foreground app checks the protected reader about every 12 seconds during an active trip and every 45 seconds otherwise while these screens are visible. After 60 seconds without a fresh observation, the card hides measurements and shows the age. Stopping at a light can still give a fresh zero speed. No command, wake-up or Fleet API request is involved.
+
+The card stays out of completed totals, reports, AI requests and offline storage. When TeslaMate closes a drive, the app refreshes the completed list. A very short drive can be discarded and final totals may differ.
+
 ### Lifetime history
 
 Enable [owner-only lifetime access](Server/README.md#lifetime-history) for the full set of recorded sessions. **Trips** and **Charges** start at the last seven days. Tap the calendar for Today, Yesterday, This month, Lifetime, one day or an inclusive From/Through range. No calendar events are accessed. Sessions count once, on the day they **end** in TeslaMate’s reporting time zone. Tap a bar to narrow the list and use the back link to restore the previous range.

@@ -115,6 +115,8 @@ CROSS JOIN LATERAL (
     FROM ranked WHERE n > page_offset AND n <= page_offset + 256
 ) p;
 
+\ir current-drive.sql
+
 CREATE OR REPLACE VIEW atrium_mobile.snapshot WITH (security_barrier = true) AS
 WITH vehicle AS (SELECT * FROM atrium_mobile.vehicle), last_reading AS (
     (SELECT date, battery_level, rated_battery_range_km FROM public.positions
@@ -249,10 +251,12 @@ WITH vehicle AS (SELECT * FROM atrium_mobile.vehicle), last_reading AS (
     ) AS payload
     FROM current_car v LEFT JOIN last_reading r ON true LEFT JOIN last_sample s ON true
 )
--- Older clients expect at most twelve of each. Drop only the extensions if the payload would exceed 32 KiB.
-SELECT CASE WHEN octet_length(payload::text) > 32768
-    THEN (payload::jsonb - 'earlierTrips' - 'earlierCharges')::json ELSE payload END AS payload
-FROM response;
+-- Selecting progress alone must skip completed-history aggregation. Keep the original payload independent.
+SELECT (SELECT CASE WHEN octet_length(payload::text) > 32768
+            THEN (payload::jsonb - 'earlierTrips' - 'earlierCharges')::json ELSE payload END
+        FROM response) AS payload,
+       (SELECT progress FROM atrium_mobile.drive_progress) AS current_drive
+FROM vehicle;
 
 -- Catch inherited and default grants on both fresh installs and upgrades.
 DO $guard$

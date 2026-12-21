@@ -15,6 +15,7 @@ type archiveReader struct {
 	emailDigest string
 	snapshot    func(context.Context) ([]byte, string, error)
 	read        func(context.Context, int64) ([]byte, error)
+	progress    *progressReader
 	advice      http.HandlerFunc
 	engine      *consumptionEngine
 	analysis    bool
@@ -29,6 +30,7 @@ func configuredArchive(db *sql.DB) *archiveReader {
 	a := &archiveReader{emailDigest: owner, analysis: os.Getenv("DRIVE_ANALYSIS") == "1" && os.Getenv("BEDROCK_MODEL") == "global.anthropic.claude-sonnet-5-5"}
 	a.reanalyze = a.analysis && os.Getenv("DRIVE_ANALYSIS_REFRESH") == "1"
 	a.engine = configuredEngine(db)
+	a.progress = configuredProgress(db)
 	a.advice = configuredAdvice(db, a.analysis, a.reanalyze, a.engine)
 	a.snapshot = func(ctx context.Context) ([]byte, string, error) {
 		var payload []byte

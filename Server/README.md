@@ -63,13 +63,18 @@ tm_admin() { tm_psql -U teslamate -d teslamate "$@"; }
 tm_apply_view() {
   test -r snapshot.sql
   test -s snapshot.sql
+  test -r current-drive.sql
+  test -s current-drive.sql
+  test "$(grep -Fxc '\ir current-drive.sql' snapshot.sql)" = 1
   test "$(grep -Fxc '\ir snapshot.sql' "$1")" = 1
   sed -e '/^\\ir snapshot\.sql$/r snapshot.sql' \
-      -e '/^\\ir snapshot\.sql$/d' "$1" | tm_admin
+      -e '/^\\ir snapshot\.sql$/d' "$1" |
+    sed -e '/^\\ir current-drive\.sql$/r current-drive.sql' \
+        -e '/^\\ir current-drive\.sql$/d' | tm_admin
 }
 ```
 
-The helper expands the single `snapshot.sql` include on the host. Choose **one** path below. For a new installation, [create the reader](#1-create-the-reader-once).
+The helper expands `snapshot.sql` and its nested `current-drive.sql` include on the host. Choose **one** path below. For a new installation, [create the reader](#1-create-the-reader-once).
 
 ## Upgrade an existing installation
 
@@ -103,6 +108,19 @@ Rebuild only the reader with your existing Compose project and overrides. For ex
 Request the **same** path with an authenticated GET and `X-Drive-Archive: 0`, then send the returned integer `next` as that header until null. Each response is limited to 128 KiB, with up to 256 completed sessions ordered by start date descending across both lists. Check the offset, total, reporting zone, scope and revision on every page. Discard changed, duplicate, oversize or partial results. Pagination and aggregate calculations never substitute the 40 recent items. The format includes the existing trip and charge fields, exact elapsed seconds, and optional preferred end range in km. The version covers every projected session and is recomputed per page. Benchmark large histories against the reader timeout. The iPhone also rejects archives whose raw decoded rows alone would exceed a 128 MiB memory budget.
 
 Archive access does not expand write permissions. Use `DRIVE_ARCHIVE=0` and recreate the reader to disable access. Confirm the normal dashboard still works and that sending an archive header no longer yields a page.
+
+## Optional drive in progress
+
+After upgrading the views, enable owner-only lifetime history. Set `DRIVE_PROGRESS_CAR_ID` in the reader’s private environment to the positive TeslaMate car ID approved for this owner. Rebuild and recreate only the reader with the current Compose file list. Leave the setting empty to disable the feature. No MQTT subscription, MCP credential, Fleet connection or AI service is needed.
+
+The non-login view owner uses three extra position columns (`id`, `drive_id` and `power`) to order and match samples and calculate energy. The reader has no direct access to positions or the private helper view. The public dashboard body and the four reader views keep their existing uses. Only the pinned archive owner receives the `X-Drive-Progress: 1` capability when the enabled car matches the configured ID.
+
+A separate bodyless GET to the same protected snapshot path sends `X-Drive-Progress: 1` and the current `X-Drive-Scope`. Use no other Drive headers. The service verifies the owner, configured car and current SQL scope. It returns a bounded, uncached JSON object with `currentDrive` set to null or a projection of at most one drive. The object contains no route, identifiers, destination, sample rows or absolute timestamps. Stale responses contain only status and age. Conflicting or unsupported sessions return status alone. Keep even these responses private.
+
+- Only a single open drive with a matching latest car observation less than 60 seconds old is active. Charging conflicts and later sleep or offline transitions suppress progress. Streaming points can precede the provisional start and can lack full vehicle measurements. Time and the odometer delta stop at the last sample. Missing endpoints, rollback, conflicting readings and implausible distance suppress dependent measurements. Over 100,000 samples, only status, age and available speed are returned.
+- A rated-range decrease of at least 0.1 km times vehicle efficiency provides a net estimate when the range readings cover at least 1 km and 90% of the distance. Otherwise qualifying observed power provides net energy. Power-based consumption per distance requires complete time coverage and at least 1 km. Battery change is measured in percentage points.
+- Recovery and acceleration each need 60 seconds elapsed, 0.5 km verified distance, 30 usable moving intervals and 30 moving seconds. Each also needs at least 90% coverage of both total and moving time before rounding. Motion uses speed pairs reaching at least 5 km/h. Recovery integrates earlier power over valid speed pairs up to two seconds apart, including stops. Recovery share requires 0.10 kWh of discharge and can exceed 100%.
+- Acceleration uses observations spaced roughly one second apart, with intervals of 0.5–2 seconds. Consecutive rates above 3 m/s² or below −3.5 m/s² count as one hard event per run. Each direction needs five qualifying intervals for average and peak and twenty for the 95th percentile. These provisional figures describe recorded samples. They are excluded from completed trip totals and reports.
 
 ## Optional shared reporting engine
 
@@ -376,6 +394,7 @@ tm_admin <<'SQL'
 BEGIN;
 SET LOCAL lock_timeout = '2s';
 DROP VIEW atrium_mobile.snapshot;
+DROP VIEW IF EXISTS atrium_mobile.drive_progress;
 DROP VIEW IF EXISTS atrium_mobile.archive_pages;
 DROP VIEW IF EXISTS atrium_mobile.archive_scope;
 DROP VIEW IF EXISTS atrium_mobile.archive;

@@ -14,6 +14,7 @@ services:
       CF_ACCESS_AUD: ${CF_ACCESS_AUD:?Access application audience required}
       DRIVE_ARCHIVE: ${DRIVE_ARCHIVE:-0}
       DRIVE_ARCHIVE_OWNER: ${DRIVE_ARCHIVE_OWNER:-}
+      DRIVE_PROGRESS_CAR_ID: ${DRIVE_PROGRESS_CAR_ID:-}
       PGHOST: ${PGHOST:-database}
       PGDATABASE: ${PGDATABASE:-teslamate}
       PGSSLMODE: ${PGSSLMODE:-disable}

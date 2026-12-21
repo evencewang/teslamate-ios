@@ -19,7 +19,7 @@ GRANT SELECT (charging_process_id, date, battery_level, rated_battery_range_km, 
     ON public.charges TO drive_view_owner;
 GRANT SELECT (efficiency) ON public.cars TO drive_view_owner;
 GRANT SELECT (preferred_range, unit_of_temperature, unit_of_pressure) ON public.settings TO drive_view_owner;
-GRANT SELECT (ideal_battery_range_km, est_battery_range_km, inside_temp, outside_temp, odometer, speed,
+GRANT SELECT (id, drive_id, power, ideal_battery_range_km, est_battery_range_km, inside_temp, outside_temp, odometer, speed,
               tpms_pressure_fl, tpms_pressure_fr, tpms_pressure_rl, tpms_pressure_rr)
     ON public.positions TO drive_view_owner;
 GRANT SELECT (id, start_ideal_range_km, end_ideal_range_km, start_rated_range_km, end_rated_range_km,

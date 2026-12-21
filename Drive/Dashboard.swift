@@ -67,11 +67,13 @@ struct Dashboard: View {
     @Environment(\.verticalSizeClass) private var heightClass
     @State private var showTimestamps = false
 
-    private var charging: Bool { snapshot.lastKnown.state == "charging" }
+    private var charging: Bool {
+        snapshot.lastKnown.state == "charging" && snapshot.currentDrive == nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            TimelineView(.periodic(from: .now, by: 60)) { context in
+            TimelineView(DriveReadingSchedule(drive: snapshot.currentDrive)) { context in
                 VStack(alignment: .leading, spacing: 0) {
                     readings
                     timestamps(at: context.date)
@@ -85,6 +87,9 @@ struct Dashboard: View {
                 .frame(maxWidth: heightClass == .compact ? 312 : 500)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, heightClass == .compact ? 0 : -20)
+            if let drive = snapshot.currentDrive {
+                CurrentDriveCard(drive: drive, snapshot: snapshot).padding(.vertical, 8)
+            }
             if charging && snapshot.state == "charging" { ChargeProgress(snapshot: snapshot) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -108,14 +113,17 @@ struct Dashboard: View {
         }
     }
 
-    private var state: String {
+    private func state(at now: Date) -> String {
+        if let drive = snapshot.currentDrive, drive.reported == .active || drive.reported == .stale {
+            return drive.status(at: now) == .active ? "Driving" : "Last reported driving"
+        }
         let status = snapshot.lastKnown
         let title = switch status.state {
         case "asleep": "Asleep"
         case "suspended", "falling asleep": "Falling asleep"
         case "online": "Awake"
         case "offline": "Vehicle offline"
-        case "driving": "Driving"
+        case "driving": "Last reported driving"
         case "charging": "Charging"
         case "updating": "Updating"
         default: "Status unavailable"
@@ -171,7 +179,7 @@ struct Dashboard: View {
         let stale = snapshot.recordedAt.map { now.timeIntervalSince($0) > 30 * 60 } ?? false
         let title = stale ? "Stale · \(age)" : (snapshot.recordedAt == nil ? "Checked \(age)" : age)
         let spokenTime = stale ? "Stale reading, \(age)" : (snapshot.recordedAt == nil ? title : "Recorded \(age)")
-        let reading = state
+        let reading = state(at: now)
         let status = Text(reading).foregroundStyle(charging ? Color.charging : Color.detailText)
         let time = Label {
             Text(title)
@@ -502,7 +510,7 @@ struct VehicleDetails: View {
         let finish = Date.FormatStyle(timeZone: snapshot.timeZone).month(.abbreviated).day().hour().minute()
         let rows: [(String, String?)] = [
             ("Estimated range", snapshot.distance(range).map { quantity($0, unit: snapshot.unit, precision: 0) }),
-            ("Speed", snapshot.distance(vehicle.speedKmH).map { quantity($0, unit: speedUnit, precision: 0) }),
+            ("Speed", snapshot.hasCurrentDrive == true ? nil : snapshot.distance(vehicle.speedKmH).map { quantity($0, unit: speedUnit, precision: 0) }),
             ("Charge limit", vehicle.chargeLimit.map { "\($0)%" }),
             ("Expected finish", vehicle.finishAt?.formatted(finish)),
             ("Charge cable", vehicle.pluggedIn.map { $0 ? "Connected" : "Disconnected" }),

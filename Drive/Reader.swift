@@ -5,7 +5,7 @@ enum Source: String, Codable, CaseIterable, Sendable {
 }
 
 enum ReadFailure: Error {
-    case address, signIn, offline, unavailable, unsupported, multipleVehicles
+    case address, signIn, offline, unavailable, unsupported, multipleVehicles, progressDisabled
 }
 
 enum CostFailure: Error {
@@ -198,6 +198,7 @@ struct Reader: Sendable {
                let scope = http.value(forHTTPHeaderField: "X-Drive-Scope"), scope.wholeMatch(of: /[a-f0-9]{64}/) != nil {
                 result.archiveScope = scope
                 result.hasArchive = true
+                if http.value(forHTTPHeaderField: "X-Drive-Progress") == "1" { result.hasCurrentDrive = true }
                 if http.value(forHTTPHeaderField: "X-Drive-Consumption") == "1" { result.hasReports = true }
                 if http.value(forHTTPHeaderField: "X-Drive-Advice") == "1" {
                     result.hasAdvice = true

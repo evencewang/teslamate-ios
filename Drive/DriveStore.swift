@@ -48,10 +48,26 @@ final class DriveStore {
             source = .standard
             let example = process.arguments[index + 1]
             guard example != "welcome" else { return }
-            demo()
+            let driving = ["current-drive", "stale-drive", "ambiguous-drive", "unknown-drive"].contains(example)
+            demo(driving: driving)
             if example == "report-edit" {
                 // Make the monthly fixture editable regardless of the current day.
                 reading?.charges = archive?.charges
+            } else if driving {
+                reading?.hasCurrentDrive = true
+                switch example {
+                case "current-drive":
+                    reading?.currentDrive = CurrentDrive(reported: .active, sampleAge: 3, elapsedSeconds: 1090,
+                        distanceKm: 12.4, speedKmH: 0, batteryDrop: 4, energyKWh: 2.2,
+                        consumptionWhKm: 177.4, energyDistanceKm: 12.4, energySource: "rated",
+                        regen: .init(energyKWh: 0.55, dischargeKWh: 2.75, sharePercent: 20, coveragePercent: 100),
+                        acceleration: .init(hardEvents: 1, meanMps2: 0.69, peakMps2: 3.17, p95Mps2: 1.92),
+                        braking: .init(hardEvents: 0, meanMps2: 0.82, peakMps2: 2.56, p95Mps2: 2.05),
+                        accelerationCoverage: 98.4)
+                case "stale-drive": reading?.currentDrive = CurrentDrive(reported: .stale, sampleAge: 135)
+                case "ambiguous-drive": reading?.currentDrive = CurrentDrive(reported: .ambiguous)
+                default: reading?.currentDrive = CurrentDrive(reported: .unknown)
+                }
             } else if example == "offline" {
                 source = .history
                 clearArchive()
@@ -96,12 +112,12 @@ final class DriveStore {
         }
     }
 
-    func demo() {
+    func demo(driving: Bool = false) {
         guard connection == nil, !busy else { return }
         message = nil
         isDemo = true
         checkedAt = .now
-        reading = .demo()
+        reading = .demo(driving: driving)
         reading?.editCosts = true
         if var sample = reading {
             let copy = Archive.sample(sample)
@@ -144,6 +160,46 @@ final class DriveStore {
         guard connection != nil, !needsSignIn, signInURL == nil, fleet?.busy != true,
               lastAttempt.map({ Date().timeIntervalSince($0) > 60 }) ?? true else { return }
         await refresh()
+    }
+
+    func refreshProgress(using load: (Reader, String, String) async throws -> CurrentDrive? = {
+        try await $0.currentDrive(token: $1, scope: $2)
+    }) async {
+        guard !isDemo, !needsSignIn, !busy, fleet?.busy != true, signInURL == nil,
+              reading?.hasCurrentDrive == true, let scope = reading?.archiveScope,
+              let connection, connection.source == .history, let token = connection.validToken else { return }
+        let session = sessionID
+        let checked = checkedAt
+        func stillCurrent() -> Bool {
+            !Task.isCancelled && sessionID == session && checkedAt == checked && !busy &&
+                self.connection?.validToken == token && reading?.archiveScope == scope &&
+                reading?.hasCurrentDrive == true
+        }
+        do {
+            let reader = try Reader(address: connection.host, source: .history)
+            let next = try await load(reader, token, scope)
+            guard stillCurrent() else { return }
+            let closed = reading?.currentDrive != nil && next == nil
+            reading?.currentDrive = next
+            // Only closure needs a new completed snapshot. Ordinary samples never touch history or the vault.
+            if closed, fleet?.busy != true, signInURL == nil { await refresh() }
+        } catch ReadFailure.signIn {
+            if stillCurrent() { rejectedSession(token) }
+        } catch ReadFailure.progressDisabled {
+            guard stillCurrent() else { return }
+            // The ordinary snapshot decides whether the session and its saved history are still valid.
+            reading?.currentDrive = nil
+            if fleet?.busy != true && signInURL == nil { await refresh() }
+            if sessionID == session, self.connection?.validToken == token, reading?.archiveScope == scope {
+                reading?.hasCurrentDrive = nil
+            }
+        } catch ReadFailure.unsupported {
+            if stillCurrent() {
+                reading?.currentDrive = CurrentDrive(reported: .unknown)
+            }
+        } catch {
+            // A connection failure is not proof of closure. The card ages out from its last observation.
+        }
     }
 
     func controlsReading(for target: FleetStore) -> Snapshot? {

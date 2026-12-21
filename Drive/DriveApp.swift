@@ -117,6 +117,14 @@ struct RootView: View {
                                 .padding(.bottom, 18)
                             }
                             .historyEdges(page == .trips || page == .charging)
+                            .task(id: progressDate(for: page)) {
+                                guard progressDate(for: page) != nil else { return }
+                                while !Task.isCancelled {
+                                    await store.refreshProgress()
+                                    let delay = store.reading?.currentDrive?.status(at: .now) == .active ? 12 : 45
+                                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                                }
+                            }
                             .safeAreaInset(edge: .top, spacing: 0) {
                                 if page == .overview {
                                     vehicleHeader
@@ -231,6 +239,13 @@ struct RootView: View {
         }
     }
 
+    private func progressDate(for page: SectionID) -> Date? {
+        guard phase == .active, page == section, page == .overview || page == .trips,
+              !settings, !confirmDisconnect, report == nil, !store.isDemo,
+              store.reading?.hasCurrentDrive == true, store.connection?.validToken != nil else { return nil }
+        return store.checkedAt
+    }
+
     private func openPendingReport() {
         if let ready = alerts.takeReport(connection: store.connection, historyScope: store.archive?.scope) {
             report = ready
@@ -316,7 +331,8 @@ struct RootView: View {
             } else {
                 let focus: HistoryFocus = page == .trips && complete ? initialFocus : .all
                 History(snapshot: detail, charging: page == .charging, complete: complete,
-                        initialPeriod: focus == .all ? .week : .lifetime, focus: focus)
+                        initialPeriod: focus == .all ? .week : .lifetime, focus: focus,
+                        currentDrive: page == .trips ? snapshot.currentDrive : nil)
                     .id(complete)
             }
         }

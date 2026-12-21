@@ -74,6 +74,14 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 		identity := appIdentity(token)
 		canEdit := editor != nil && identity != "" && identity == editor.emailDigest
 		canRead := archive != nil && identity != "" && archive.emailDigest == identity
+		if len(r.Header.Values("X-Drive-Progress")) != 0 {
+			if !canRead || archive.progress == nil || len(r.Header.Values("Cf-Access-Jwt-Assertion")) != 1 {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			archive.progress.serve(w, r.WithContext(ctx))
+			return
+		}
 		offsets, periods := r.Header.Values("X-Drive-Archive"), r.Header.Values("X-Drive-Report")
 		analysis := r.Header.Values("X-Drive-Analysis")
 		revisions := r.Header.Values("X-Drive-Revision")
@@ -154,6 +162,9 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 		if canRead {
 			w.Header().Set("X-Drive-Archive", "1")
 			w.Header().Set("X-Drive-Scope", scope)
+			if archive.progress != nil && archive.progress.scope == scope {
+				w.Header().Set("X-Drive-Progress", "1")
+			}
 			if archive.engine != nil {
 				w.Header().Set("X-Drive-Consumption", "1")
 			}

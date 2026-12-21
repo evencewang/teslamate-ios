@@ -85,6 +85,88 @@ import XCTest
         }
     }
 
+    func testCurrentDriveStaysSeparateFromCompletedTrips() throws {
+        launch("current-drive")
+        let title = app.staticTexts["current-drive-title"]
+        let readings = app.descendants(matching: .any)
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        XCTAssertEqual(title.label, "Drive in progress")
+        XCTAssertTrue(readings["current-drive-age"].exists)
+        XCTAssertEqual(readings["current-drive-distance"].value as? String, "12.4 km")
+        XCTAssertEqual(readings["current-drive-speed"].value as? String, "0 km/h")
+        let elapsed = try XCTUnwrap(readings["current-drive-elapsed"].value as? String)
+        XCTAssertEqual(elapsed.filter(\.isNumber), "1810")
+        XCTAssertEqual(readings["current-drive-battery"].value as? String, "4 pts")
+        XCTAssertEqual(readings["current-drive-energy"].value as? String, "2.2 kWh")
+        XCTAssertEqual(readings["current-drive-consumption"].value as? String, "177 Wh/km")
+        XCTAssertTrue(app.buttons["last-trip"].exists)
+        app.tabBars.buttons["Trips"].tap()
+        let period = app.buttons["history-period"]
+        XCTAssertTrue(period.waitForExistence(timeout: 5))
+        XCTAssertTrue(title.exists)
+        XCTAssertEqual(readings["current-drive-elapsed"].value as? String, elapsed)
+        XCTAssertEqual(app.staticTexts["history-count"].label, "10 trips")
+        XCTAssertTrue(app.staticTexts["447.3 km"].exists)
+        let motion = app.buttons["current-drive-motion"]
+        XCTAssertTrue(motion.isHittable)
+        XCTAssertTrue((motion.value as? String)?.contains("0.55 kWh recovered") == true)
+        motion.tap()
+        XCTAssertTrue(app.staticTexts["Acceleration"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Braking"].exists)
+        XCTAssertTrue(readings["Recovered share"].exists)
+        motion.tap()
+        try app.performAccessibilityAudit(for: [.textClipped, .sufficientElementDescription, .trait])
+        period.tap()
+        app.buttons["history-yesterday"].tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 4))
+        period.tap()
+        app.buttons["history-week"].tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 4))
+        let filter = app.buttons["history-filter"]
+        if !filter.isHittable { app.swipeUp() }
+        filter.tap()
+        let minimum = app.textFields["filter-min"]
+        minimum.tap()
+        minimum.typeText("50")
+        app.navigationBars["Filter"].buttons["Apply"].tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 4))
+        app.tabBars.buttons["Charges"].tap()
+        XCTAssertTrue(app.staticTexts["history-count"].waitForExistence(timeout: 4))
+        XCTAssertFalse(title.exists)
+    }
+
+    func testCurrentDriveWithholdsUnverifiedReadings() {
+        for (example, text) in [("stale-drive", "Drive reading stale"), ("ambiguous-drive", "Drive status unclear"),
+                                ("unknown-drive", "Drive data unavailable")] {
+            launch(example)
+            let title = app.staticTexts["current-drive-title"]
+            XCTAssertTrue(title.waitForExistence(timeout: 8))
+            XCTAssertEqual(title.label, text)
+            XCTAssertEqual(app.staticTexts["current-drive-age"].exists, example == "stale-drive")
+            XCTAssertFalse(app.buttons["reading-time"].label.hasPrefix("Driving"))
+            XCTAssertFalse(app.descendants(matching: .any)["Speed"].exists)
+            for name in ["distance", "elapsed", "speed", "battery", "energy", "consumption", "motion"] {
+                XCTAssertFalse(app.descendants(matching: .any)["current-drive-" + name].exists)
+            }
+        }
+    }
+
+    func testCurrentDriveReflowsAtAccessibilitySize() {
+        launch("current-drive", size: "UICTContentSizeCategoryAccessibilityXXXL")
+        XCTAssertTrue(app.tabBars.buttons["Trips"].waitForExistence(timeout: 8))
+        app.tabBars.buttons["Trips"].tap()
+        XCTAssertTrue(app.staticTexts["history-count"].waitForExistence(timeout: 5))
+        var bottom: CGFloat = 0
+        for key in ["title", "age", "distance", "elapsed", "speed", "battery", "energy", "consumption"] {
+            let reading = app.descendants(matching: .any)["current-drive-" + key]
+            XCTAssertTrue(reading.exists)
+            XCTAssertGreaterThanOrEqual(reading.frame.minY, bottom - 1)
+            XCTAssertGreaterThanOrEqual(reading.frame.minX, app.frame.minX)
+            XCTAssertLessThanOrEqual(reading.frame.maxX, app.frame.maxX)
+            bottom = reading.frame.maxY
+        }
+    }
+
     func testCalendarFilterAndLifetime() throws {
         launch("trips")
         XCTAssertTrue(app.tabBars.buttons["Trips"].waitForExistence(timeout: 9))

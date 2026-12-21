@@ -5,6 +5,7 @@ struct History: View {
     let snapshot: Snapshot
     let charging: Bool
     let complete: Bool
+    let currentDrive: CurrentDrive?
     @Environment(DriveStore.self) private var store
     @State private var period: HistoryPeriod
     @State private var query: HistoryQuery
@@ -13,10 +14,11 @@ struct History: View {
     @State private var filtering = false
 
     init(snapshot: Snapshot, charging: Bool, complete: Bool, initialPeriod: HistoryPeriod = .week,
-         focus: HistoryFocus = .all) {
+         focus: HistoryFocus = .all, currentDrive: CurrentDrive? = nil) {
         self.snapshot = snapshot
         self.charging = charging
         self.complete = complete
+        self.currentDrive = currentDrive
         _period = State(initialValue: initialPeriod)
         _query = State(initialValue: HistoryQuery(filter: .focus(focus)))
     }
@@ -30,6 +32,9 @@ struct History: View {
         let span = period.bounds(in: calendar)
         let rows = complete ? query.select(entries, in: span, odometer: snapshot.odometer) : entries
         VStack(alignment: .leading, spacing: 14) {
+            if !charging, let currentDrive, query.filter == .focus(.all), span?.contains(.now) != false {
+                CurrentDriveCard(drive: currentDrive, snapshot: snapshot)
+            }
             if complete {
                 let totals = rows.reduce(into: Rollup()) { result, row in
                     switch row {

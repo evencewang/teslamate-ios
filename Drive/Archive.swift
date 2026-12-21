@@ -101,6 +101,8 @@ struct Archive: Codable, Sendable {
 
     func applying(to base: Snapshot) -> Snapshot {
         var snapshot = base
+        snapshot.hasCurrentDrive = nil
+        snapshot.currentDrive = nil
         snapshot.trips = trips
         snapshot.charges = charges
         snapshot.zone = zone
