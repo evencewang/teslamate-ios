@@ -216,6 +216,50 @@ import XCTest
         XCTAssertEqual(analyze.label, "View analysis")
     }
 
+    func testAnalysisAfterSavingAMissingCost() throws {
+        launch("report-edit")
+        app.tabBars.buttons["Trends"].tap()
+        app.buttons["consumption-reports"].tap()
+        app.buttons["Monthly"].tap()
+        let dates = app.staticTexts["report-dates"].label
+        let analyze = app.buttons["report-analyze"]
+        analyze.tap()
+        let takeaway = app.staticTexts["report-takeaway"]
+        XCTAssertTrue(takeaway.waitForExistence(timeout: 5))
+        let coverage = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'charges priced'")).firstMatch
+        let original = coverage.label
+        let missing = app.buttons["report-check-prices"]
+        for _ in 0..<3 where !missing.isHittable { app.swipeUp() }
+        missing.tap()
+        let row = app.buttons.matching(identifier: "charge-row").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        for _ in 0..<2 where !row.isHittable { app.swipeUp() }
+        row.tap()
+        let add = app.buttons["Add cost"]
+        for _ in 0..<2 where !add.isHittable { app.swipeUp() }
+        add.tap()
+        let input = app.textFields["charge-cost-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        input.typeText("7.83")
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.buttons["Edit cost"].waitForExistence(timeout: 5))
+        app.navigationBars["Charge details"].buttons.firstMatch.tap()
+        app.navigationBars["Charges"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["report-updated"].waitForExistence(timeout: 5))
+        XCTAssertFalse(takeaway.exists)
+        XCTAssertFalse(app.staticTexts["report-error"].exists)
+        let updated = coverage.label
+        XCTAssertNotEqual(updated, original)
+        for _ in 0..<2 where !analyze.isHittable { app.swipeUp() }
+        analyze.tap()
+        XCTAssertTrue(takeaway.waitForExistence(timeout: 5))
+        XCTAssertEqual(coverage.label, updated)
+        app.navigationBars["Report analysis"].buttons.firstMatch.tap()
+        XCTAssertEqual(app.staticTexts["report-dates"].label, dates)
+        XCTAssertEqual(analyze.label, "View analysis")
+    }
+
     func testAnalysisErrorRetriesAtLargeTextSize() {
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_CA", "-example", "trips",
                                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",

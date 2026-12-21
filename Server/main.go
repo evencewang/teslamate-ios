@@ -77,6 +77,11 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 		offsets, periods := r.Header.Values("X-Drive-Archive"), r.Header.Values("X-Drive-Report")
 		analysis := r.Header.Values("X-Drive-Analysis")
 		revisions := r.Header.Values("X-Drive-Revision")
+		reanalyze := r.Header.Values("X-Drive-Reanalyze")
+		if len(reanalyze) > 0 && (!report || len(analysis) != 1 || len(reanalyze) != 1 || reanalyze[0] != "1") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		if len(analysis) != len(revisions) || (len(offsets) > 0 && !get) || (len(periods) > 0 && !report) || (len(analysis) > 0 && !report) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -86,7 +91,7 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
-			if (len(analysis) > 0 && (!archive.analysis || len(analysis) != 1)) ||
+			if (len(analysis) > 0 && (!archive.analysis || len(analysis) != 1)) || (len(reanalyze) > 0 && !archive.reanalyze) ||
 				len(periods) != 1 || (periods[0] != "week" && periods[0] != "month" && periods[0] != "year") {
 				w.WriteHeader(http.StatusBadRequest)
 				return
@@ -134,6 +139,9 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 				w.Header().Set("X-Drive-Advice", "1")
 				if archive.analysis {
 					w.Header().Set("X-Drive-Analysis", "1")
+					if archive.reanalyze {
+						w.Header().Set("X-Drive-Reanalyze", "1")
+					}
 				}
 			}
 		}

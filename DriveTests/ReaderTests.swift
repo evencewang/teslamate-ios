@@ -122,11 +122,20 @@ final class ReaderTests: XCTestCase {
                                            "X-Drive-Scope": scope, "X-Drive-Advice": "1"], body: payload, expect: .success(archive))
         XCTAssertNil(archive.summary.archiveScope)
         XCTAssertNil(archive.summary.hasAdvice)
+        let legacy = archive
         archive.hasAnalysis = true
         try await check(history, headers: ["Content-Type": "application/json", "X-Drive-Archive": "1",
                                            "X-Drive-Scope": scope, "X-Drive-Advice": "1", "X-Drive-Analysis": "1"],
                         body: payload, expect: .success(archive))
         XCTAssertNil(archive.summary.hasAnalysis)
+        try await check(history, headers: ["Content-Type": "application/json", "X-Drive-Archive": "1",
+                                           "X-Drive-Scope": scope, "X-Drive-Advice": "1", "X-Drive-Reanalyze": "1"],
+                        body: payload, expect: .success(legacy))
+        archive.canReanalyze = true
+        try await check(history, headers: ["Content-Type": "application/json", "X-Drive-Archive": "1",
+                                           "X-Drive-Scope": scope, "X-Drive-Advice": "1", "X-Drive-Analysis": "1",
+                                           "X-Drive-Reanalyze": "1"], body: payload, expect: .success(archive))
+        XCTAssertNil(archive.summary.canReanalyze)
         try await check(history, headers: ["Content-Type": "application/json", "X-Drive-Analysis": "1"],
                         body: payload, expect: .success(snapshot))
         XCTAssertThrowsError(try Snapshot.decode(encoder.encode(archive)))

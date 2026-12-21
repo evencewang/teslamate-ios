@@ -5,6 +5,7 @@ struct History: View {
     let snapshot: Snapshot
     let charging: Bool
     let complete: Bool
+    @Environment(DriveStore.self) private var store
     @State private var period: HistoryPeriod
     @State private var query: HistoryQuery
     @State private var original: HistoryPeriod?
@@ -22,7 +23,10 @@ struct History: View {
 
     var body: some View {
         let calendar = snapshot.historyCalendar
-        let entries = charging ? (snapshot.charges ?? []).map(HistoryEntry.charge) : (snapshot.trips ?? []).map(HistoryEntry.trip)
+        // A pushed list can outlive the report snapshot that opened it.
+        let useArchive = complete && (store.isDemo || (snapshot.archiveScope != nil && snapshot.archiveScope == store.archive?.scope))
+        let charges = useArchive ? store.archive?.charges : snapshot.charges
+        let entries = charging ? (charges ?? []).map(HistoryEntry.charge) : (snapshot.trips ?? []).map(HistoryEntry.trip)
         let span = period.bounds(in: calendar)
         let rows = complete ? query.select(entries, in: span, odometer: snapshot.odometer) : entries
         VStack(alignment: .leading, spacing: 14) {

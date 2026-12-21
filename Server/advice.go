@@ -179,12 +179,34 @@ type adviceInput struct {
 }
 
 type adviceEntry struct {
-	input     adviceInput
-	result    adviceResult
-	attempted time.Time
+	input  adviceInput
+	result adviceResult
 }
 
-func configuredAdvice(db *sql.DB, written bool) http.HandlerFunc {
+// The two modes share a rolling budget, but a legacy request cannot evict
+// the last verified evidence or turn an unchanged report into a free retry.
+type adviceWindow struct {
+	legacy, written adviceEntry
+	attempts        [5]time.Time
+}
+
+func (window *adviceWindow) reserve(now time.Time, expanded, changed bool) time.Duration {
+	slots := window.attempts[:1]
+	if expanded {
+		slots = window.attempts[:]
+	}
+	if remaining := slots[0].Add(time.Hour).Sub(now); remaining > 0 {
+		if expanded && changed {
+			return 0
+		}
+		return remaining
+	}
+	copy(slots, slots[1:])
+	slots[len(slots)-1] = now
+	return 0
+}
+
+func configuredAdvice(db *sql.DB, written, reanalyze bool) http.HandlerFunc {
 	if os.Getenv("DRIVE_ADVICE") != "1" {
 		return nil
 	}
@@ -198,9 +220,13 @@ func configuredAdvice(db *sql.DB, written bool) http.HandlerFunc {
 	}
 	var analysis *analysisService
 	if written {
-		analysis = &analysisService{func(ctx context.Context, period, scope string, start int64, revision string) (reportEvidence, error) {
-			return readEvidence(ctx, db, period, scope, start, revision)
-		}, b.analyze}
+		analysis = &analysisService{
+			reanalyze: reanalyze,
+			read: func(ctx context.Context, period, scope string, start int64, revision string) (reportEvidence, error) {
+				return readEvidence(ctx, db, period, scope, start, revision)
+			},
+			write: b.analyze,
+		}
 	}
 	return adviceHandler(func(ctx context.Context, period, scope string) (int64, reportCounts, error) {
 		var start int64
@@ -214,7 +240,8 @@ func configuredAdvice(db *sql.DB, written bool) http.HandlerFunc {
 func adviceHandler(read func(context.Context, string, string) (int64, reportCounts, error),
 	suggest func(context.Context, reportCounts) ([]string, error), analysis *analysisService) http.HandlerFunc {
 	var lock sync.Mutex
-	entries := make(map[string]adviceEntry)
+	windows := make(map[string]*adviceWindow)
+	expanded := analysis != nil && analysis.reanalyze
 	return func(w http.ResponseWriter, r *http.Request) {
 		period := r.Header.Get("X-Drive-Report")
 		scopes := r.Header.Values("X-Drive-Scope")
@@ -256,27 +283,44 @@ func adviceHandler(read func(context.Context, string, string) (int64, reportCoun
 			w.WriteHeader(503)
 			return
 		}
-		entry := entries[period]
-		if entry.input != input || entry.result.Start == 0 {
-			if remaining := time.Hour - time.Since(entry.attempted); remaining > 0 {
+		window := windows[period]
+		if window == nil {
+			window = &adviceWindow{}
+			windows[period] = window
+		}
+		entry := &window.legacy
+		if input.written {
+			entry = &window.written
+		}
+		force := expanded && input.written && r.Header.Get("X-Drive-Reanalyze") == "1"
+		if force || entry.input != input || entry.result.Start == 0 {
+			// Only the database can establish a material change. The archive
+			// revision itself also changes for edits outside the report.
+			last := entry.input
+			changed := input.written && last.scope == input.scope && last.start == input.start && last.evidence != input.evidence
+			if remaining := window.reserve(time.Now(), expanded, changed); remaining > 0 {
 				w.Header().Set("Retry-After", strconv.Itoa(1+int(remaining/time.Second)))
 				w.WriteHeader(429)
 				return
 			}
-			entry = adviceEntry{input: input, attempted: time.Now()}
-			entries[period] = entry
+			if last != input {
+				*entry = adviceEntry{input: input}
+			}
+			var result adviceResult
 			if input.written {
-				entry.result, err = analysis.write(r.Context(), input.evidence)
+				result, err = analysis.write(r.Context(), input.evidence)
 			} else {
-				entry.result.Tasks, err = suggest(r.Context(), input.counts)
+				result.Tasks, err = suggest(r.Context(), input.counts)
 			}
 			if err != nil {
-				w.Header().Set("Retry-After", "3600")
+				if remaining := time.Hour - time.Since(window.attempts[0]); remaining > 0 {
+					w.Header().Set("Retry-After", strconv.Itoa(1+int(remaining/time.Second)))
+				}
 				w.WriteHeader(503)
 				return
 			}
-			entry.result.Start = input.start
-			entries[period] = entry
+			result.Start = input.start
+			entry.result = result
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(entry.result)

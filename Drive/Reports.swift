@@ -121,25 +121,24 @@ extension ConsumptionReport {
 }
 
 enum ReportFailure: Error, Equatable {
-    case invalid, offline, unavailable, changed, limited(Int), providerDelay
+    case invalid, offline, unavailable, changed, history, limited(Int)
 
     var message: String {
         switch self {
         case .invalid: "The reply was incomplete. Your original report is still available."
         case .offline: "You’re offline. Reconnect to run the analysis."
         case .unavailable: "Bedrock couldn’t finish the request. You can still use the report and local checks."
-        case .changed: "The report changed. Go back and refresh Trends before trying again."
-        case .providerDelay: "Bedrock didn’t return a usable analysis. Your report is still available. The server pauses repeat requests for up to an hour to limit charges."
+        case .changed: "The readings changed. Refresh this report to analyze the latest figures."
+        case .history: "Couldn’t refresh this report. Check your connection and try again. No analysis was requested."
         case .limited(let seconds):
-            seconds < 60 ? "Another request is in progress. Try again in a moment."
-                         : "To limit charges, try again in about \(Duration.seconds(seconds).formatted(.units(allowed: [.minutes], width: .wide)))."
+            "To limit charges, try again in about \(Duration.seconds(seconds).formatted(.units(allowed: [.minutes, .seconds], width: .wide)))."
         }
     }
 }
 
 extension Reader {
     func reportRequest(_ period: ReportPeriod, token: String?, scope: String,
-                       start: Int64? = nil, revision: String? = nil) throws -> URLRequest {
+                       start: Int64? = nil, revision: String? = nil, reanalyze: Bool = false) throws -> URLRequest {
         guard source == .history, let token else { throw ReadFailure.signIn }
         guard scope.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw ReadFailure.unsupported }
         var request = try request(token: token)
@@ -147,26 +146,25 @@ extension Reader {
         request.httpMethod = "POST"
         request.timeoutInterval = 23
         request.setValue(period.rawValue, forHTTPHeaderField: "X-Drive-Report")
-        guard (start == nil) == (revision == nil) else { throw ReadFailure.unsupported }
+        guard (start == nil) == (revision == nil), !reanalyze || start != nil else { throw ReadFailure.unsupported }
         if let start, let revision {
             guard start > 0, revision.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw ReadFailure.unsupported }
             request.setValue(revision, forHTTPHeaderField: "X-Drive-Revision")
             request.setValue(String(start), forHTTPHeaderField: "X-Drive-Analysis")
+            if reanalyze { request.setValue("1", forHTTPHeaderField: "X-Drive-Reanalyze") }
         }
         return request
     }
 
     func suggestions(_ report: ConsumptionReport, token: String, scope: String,
-                     written: Bool, revision: String) async throws -> ReportResult {
+                     written: Bool, revision: String, reanalyze: Bool = false) async throws -> ReportResult {
         let request = try reportRequest(report.period, token: token, scope: scope,
-                                        start: written ? report.start : nil, revision: written ? revision : nil)
+                                        start: written ? report.start : nil, revision: written ? revision : nil,
+                                        reanalyze: reanalyze)
         return try await perform(request) { bytes, response in
             if let http = response as? HTTPURLResponse, http.url == url {
                 if http.statusCode == 409 { throw ReportFailure.changed }
-                if http.statusCode == 503, http.value(forHTTPHeaderField: "Retry-After") != nil {
-                    throw ReportFailure.providerDelay
-                }
-                if http.statusCode == 429 {
+                if http.statusCode == 429 || (http.statusCode == 503 && http.value(forHTTPHeaderField: "Retry-After") != nil) {
                     let seconds = Int(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 3600
                     throw ReportFailure.limited(max(1, min(3600, seconds)))
                 }
@@ -263,9 +261,14 @@ struct Reports: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .onDisappear { request?.cancel() }
-        .onChange(of: store.archive?.version) { invalidate() }
+        .onChange(of: store.archive?.version) { _, version in
+            // A save clears the revision. Our own reload can install a verified
+            // revision and finish the analysis before SwiftUI delivers this change.
+            if version == nil { invalidate() }
+        }
         .onChange(of: store.reading?.hasAnalysis) { invalidate() }
         .onChange(of: store.reading?.hasAdvice) { invalidate() }
+        .onChange(of: store.reading?.canReanalyze) { invalidate() }
     }
 
     private func sessions(_ name: String, _ selection: HistoryPeriod, charging: Bool = false,
@@ -398,7 +401,12 @@ struct Reports: View {
             VStack(alignment: .leading, spacing: 18) {
                 Text(selection.label(in: snapshot.historyCalendar))
                     .font(.subheadline.weight(.medium)).foregroundStyle(Color.detailText)
-                if let answer = result(report) {
+                if waiting {
+                    ProgressView(written ? "Analyzing your report…" : "Prioritizing checks…")
+                        .frame(maxWidth: .infinity, minHeight: 150)
+                        .accessibilityIdentifier("report-progress")
+                } else if let answer = result(report) {
+                    if let failure { Text(failure.message).accessibilityIdentifier("report-error") }
                     if let summary = answer.summary, let detail = answer.detail {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(verbatim: summary).font(.title2.weight(.semibold))
@@ -422,20 +430,27 @@ struct Reports: View {
                          : written ? "Written by Amazon Bedrock. Check the figures in your report. AI can make mistakes."
                          : "Bedrock selected these checks. Your iPhone calculated the figures and explanations.")
                         .font(.footnote).foregroundStyle(Color.detailText)
-                } else if waiting {
-                    ProgressView(written ? "Analyzing your report…" : "Prioritizing checks…")
-                        .frame(maxWidth: .infinity, minHeight: 150)
-                        .accessibilityIdentifier("report-progress")
-                } else {
-                    let problem = failure ?? .changed
+                    if written && !store.isDemo && store.reading?.canReanalyze == true {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Button("Analyze again") { run(report, reanalyze: true) }
+                                .frame(minHeight: 44).accessibilityIdentifier("reanalyze")
+                            Text("Requests a new Bedrock analysis even if the figures are unchanged. Charges may apply.")
+                                .font(.footnote).foregroundStyle(Color.detailText)
+                        }
+                    }
+                } else if let failure {
                     Text(written ? "Analysis unavailable" : "Priorities unavailable")
                         .font(.title2.weight(.semibold)).accessibilityIdentifier("report-error")
-                    Text(problem.message)
-                    if problem != .changed {
-                        Button("Try again") { run(report) }
-                            .buttonStyle(.borderedProminent)
-                            .frame(minHeight: 44).accessibilityIdentifier("retry-analysis")
-                    }
+                    Text(failure.message)
+                    Button(failure == .changed ? "Refresh and analyze" : "Try again") { run(report) }
+                        .buttonStyle(.borderedProminent)
+                        .frame(minHeight: 44).accessibilityIdentifier("retry-analysis")
+                    Button("Back to report") { showAnalysis = false }.frame(minHeight: 44)
+                } else {
+                    Text("Report updated").font(.title2.weight(.semibold))
+                        .accessibilityIdentifier("report-updated")
+                    evidence(report)
+                    analysisButton(report)
                     Button("Back to report") { showAnalysis = false }.frame(minHeight: 44)
                 }
             }
@@ -481,10 +496,10 @@ struct Reports: View {
     private func invalidate() {
         request?.cancel()
         request = nil
-        failure = showAnalysis ? .changed : nil
+        failure = nil
     }
 
-    private func run(_ report: ConsumptionReport) {
+    private func run(_ report: ConsumptionReport, reanalyze: Bool = false) {
         guard !waiting else { return }
         failure = nil
         let session = store.sessionID
@@ -514,26 +529,40 @@ struct Reports: View {
                 return
             }
             guard let connection = store.connection, let token = connection.validToken,
-                  let scope = snapshot.archiveScope, scope == store.reading?.archiveScope,
-                  scope == store.archive?.scope, store.reading?.hasAdvice == true, let revision,
-                  !store.loadingHistory, checked == store.checkedAt, checked == store.archive?.checked,
-                  checked >= report.span.upperBound,
-                  report.span == report.period.interval(in: snapshot.historyCalendar, asOf: .now)
+                  let scope = snapshot.archiveScope, !store.busy, !store.loadingHistory
             else { failure = .changed; return }
+            @MainActor func current() -> Bool {
+                store.sessionID == session && store.connection?.validToken == token &&
+                store.reading?.archiveScope == scope && store.archive?.scope == scope &&
+                store.reading?.hasAdvice == true && written == wantsText &&
+                (!reanalyze || store.reading?.canReanalyze == true) &&
+                !store.busy && !store.loadingHistory &&
+                report.span == report.period.interval(in: snapshot.historyCalendar, asOf: .now)
+            }
+            guard current() else { failure = .changed; return }
+            // Read the latest page first. Unchanged archives reuse their complete local copy.
+            let loaded = await store.loadHistory(force: true)
+            guard !Task.isCancelled, store.sessionID == session else { return }
+            guard loaded else { failure = .history; return }
+            guard current(), let archive = store.archive, let latest = store.history,
+                  let verified = archive.version, archive.checked == store.checkedAt,
+                  archive.checked >= report.span.upperBound
+            else { failure = .changed; return }
+            let fresh = ConsumptionReport(latest, period: report.period, asOf: anchor, prior: prior, through: archive.checked)
+            guard fresh.span == report.span, fresh.current.trips + fresh.current.charges > 0,
+                  wantsText || !fresh.tasks.isEmpty else { failure = .changed; return }
             do {
                 let reader = try Reader(address: connection.host, source: connection.source)
-                let value = try await reader.suggestions(report, token: token, scope: scope,
-                                                         written: wantsText, revision: revision)
+                let value = try await reader.suggestions(fresh, token: token, scope: scope, written: wantsText,
+                                                         revision: verified, reanalyze: reanalyze)
                 guard !Task.isCancelled, store.sessionID == session else { return }
-                guard store.connection?.validToken == token,
-                      store.archive?.version == revision, scope == store.reading?.archiveScope,
-                      store.reading?.hasAdvice == true, written == wantsText,
-                      report.span == report.period.interval(in: snapshot.historyCalendar, asOf: .now)
+                guard current(), store.archive?.version == verified, store.archive?.checked == store.checkedAt
                 else { failure = .changed; return }
                 store.remember(value, for: report.period)
             } catch {
                 guard !Task.isCancelled, store.sessionID == session else { return }
                 if case ReadFailure.signIn = error { store.rejectedSession(token) }
+                if case ReportFailure.changed = error { store.remember(nil, for: report.period) }
                 if case ReadFailure.offline = error { failure = .offline }
                 else { failure = (error as? ReportFailure) ?? .unavailable }
             }

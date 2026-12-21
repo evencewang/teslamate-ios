@@ -33,8 +33,11 @@ func TestArchiveConfig(t *testing.T) {
 	}{{"1", approved, true}, {"0", approved, false}, {"1", "anthropic.claude-sonnet-5-5", false}, {"1", approved + "-other", false}} {
 		t.Setenv("DRIVE_ANALYSIS", tc.flag)
 		t.Setenv("BEDROCK_MODEL", tc.model)
-		if a := configuredArchive(nil); a == nil || a.analysis != tc.allowed {
-			t.Error("wrong model gate")
+		for _, refresh := range []string{"", "0", "1", "true"} {
+			t.Setenv("DRIVE_ANALYSIS_REFRESH", refresh)
+			if a := configuredArchive(nil); a == nil || a.analysis != tc.allowed || a.reanalyze != (tc.allowed && refresh == "1") {
+				t.Error("wrong model or refresh gate")
+			}
 		}
 	}
 }
@@ -105,6 +108,23 @@ func TestArchiveAccess(t *testing.T) {
 	request(h, "POST", other, "", written, 403)
 	request(h, "POST", owner, "", written, 200)
 	request(h, "GET", owner, "", written, 400)
+	repeat := written.Clone()
+	repeat.Set("X-Drive-Reanalyze", "1")
+	request(h, "POST", owner, "", repeat, 400)
+	a.reanalyze = true
+	if request(h, "GET", owner, "", nil, 200).Header().Get("X-Drive-Reanalyze") != "1" ||
+		request(h, "GET", other, "", nil, 200).Header().Get("X-Drive-Reanalyze") != "" {
+		t.Fatal("wrong refresh capability")
+	}
+	request(h, "POST", other, "", repeat, 403)
+	request(h, "POST", owner, "", repeat, 200)
+	request(h, "POST", owner, "", http.Header{"X-Drive-Report": {"week"}, "X-Drive-Reanalyze": {"1"}}, 400)
+	request(h, "GET", owner, "", http.Header{"X-Drive-Reanalyze": {"1"}}, 400)
+	for _, values := range [][]string{{""}, {"0"}, {"1", "1"}, {"true"}} {
+		repeat["X-Drive-Reanalyze"] = values
+		request(h, "POST", owner, "", repeat, 400)
+	}
+	a.reanalyze = false
 	request(h, "POST", owner, "", http.Header{"X-Drive-Analysis": {"1700000000"}, "X-Drive-Report": {"month"}}, 400)
 	request(h, "POST", owner, "", http.Header{"X-Drive-Revision": {scope}, "X-Drive-Report": {"month"}}, 400)
 	a.analysis = false

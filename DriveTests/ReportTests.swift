@@ -110,6 +110,11 @@ final class ReportTests: XCTestCase {
         XCTAssertEqual(write.value(forHTTPHeaderField: "X-Drive-Revision"), version)
         XCTAssertEqual(write.url, reader.url)
         XCTAssertNil(write.httpBody)
+        XCTAssertNil(write.value(forHTTPHeaderField: "X-Drive-Reanalyze"))
+        let again = try reader.reportRequest(.month, token: "sample", scope: scope, start: 123, revision: version, reanalyze: true)
+        XCTAssertEqual(again.value(forHTTPHeaderField: "X-Drive-Reanalyze"), "1")
+        XCTAssertNil(again.httpBody)
+        XCTAssertThrowsError(try reader.reportRequest(.month, token: "sample", scope: scope, reanalyze: true))
         for pair: (Int64?, String?) in [(nil, version), (123, nil), (0, version), (123, "invalid")] {
             XCTAssertThrowsError(try reader.reportRequest(.week, token: "sample", scope: scope,
                                                          start: pair.0, revision: pair.1))

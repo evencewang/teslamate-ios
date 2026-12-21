@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 const sampleSummary = "You drove farther while using less energy per kilometre."
@@ -69,13 +70,17 @@ func TestAnalysisHidesDifferencesOfOneReading(t *testing.T) {
 	safe := reportEvidence{Current: p, Previous: q}.forModel()
 	for _, r := range []periodEvidence{safe.Current, safe.Previous} {
 		if r.MeasuredKm.Valid || r.GridPricePerKWh.Valid || r.EfficiencyPercent.Valid ||
-			!r.KnownCost.Valid || !r.EnergyTripKm.Valid {
+			r.KnownCost.Valid != (r.Priced == r.Charges) || !r.EnergyTripKm.Valid {
 			t.Fatal("unsafe overlapping totals or unnecessary redaction")
 		}
 	}
 	p.Consumption, p.Paired, p.GridCharges, p.RateCharges = 3, 3, 3, 3
 	if report := (reportEvidence{Current: p}).forModel(); report.Current != p {
 		t.Fatal("complete aggregate unexpectedly hidden")
+	}
+	p.Charges = 5
+	if partial := (reportEvidence{Current: p}).forModel().Current; partial.KnownCost.Valid || partial.GridPricePerKWh.Valid || partial.Priced != 3 {
+		t.Fatal("an incomplete price total could reveal the next individual price")
 	}
 }
 
@@ -101,6 +106,80 @@ func TestAnalysisRejectsUnsafeOrBlankText(t *testing.T) {
 	if _, err := parseAdvice(json.NewDecoder(strings.NewReader(strings.Replace(good, `["usage"]`, "[]", 1))), nil, true); err != nil {
 		t.Fatal("analysis without eligible checks")
 	}
+}
+
+func TestRollingAnalysisWindow(t *testing.T) {
+	var window adviceWindow
+	now := time.Unix(1700000000, 0)
+	for i := 0; i < 5; i++ {
+		if window.reserve(now.Add(time.Duration(i)*time.Minute), true, false) != 0 {
+			t.Fatal("throttled too early")
+		}
+	}
+	for _, changed := range []bool{false, true, false} {
+		wait := window.reserve(now.Add(time.Hour-time.Second), true, changed)
+		if (changed && wait != 0) || (!changed && wait != time.Second) {
+			t.Fatal("changed reports must not extend or reset the ordinary window")
+		}
+	}
+	if window.reserve(now.Add(time.Hour), true, false) != 0 ||
+		window.reserve(now.Add(time.Hour), true, false) != time.Minute {
+		t.Fatal("attempts did not expire individually")
+	}
+}
+
+func TestUpdatedAnalysisAfterExhaustion(t *testing.T) {
+	e := reportEvidence{Current: periodEvidence{reportCounts: reportCounts{Charges: 3, Priced: 2}, KnownCost: tenth(14)}}
+	calls := 0
+	handler := adviceHandler(nil, nil, &analysisService{
+		reanalyze: true,
+		read: func(_ context.Context, _, _ string, _ int64, revision string) (reportEvidence, error) {
+			if revision == strings.Repeat("0", 64) {
+				return reportEvidence{}, sql.ErrNoRows
+			}
+			return e, nil
+		},
+		write: func(context.Context, reportEvidence) (adviceResult, error) {
+			calls++
+			if calls == 5 {
+				return adviceResult{}, unavailable
+			}
+			return adviceResult{Summary: sampleSummary, Detail: sampleDetail, Tasks: []string{"prices"}}, nil
+		},
+	})
+	ask := func(revision string, force bool, want, count int) {
+		t.Helper()
+		req := httptest.NewRequest("POST", path, nil)
+		req.Header.Set("X-Drive-Report", "month")
+		req.Header.Set("X-Drive-Scope", strings.Repeat("a", 64))
+		req.Header.Set("X-Drive-Analysis", "100")
+		req.Header.Set("X-Drive-Revision", strings.Repeat(revision, 64))
+		if force {
+			req.Header.Set("X-Drive-Reanalyze", "1")
+		}
+		w := httptest.NewRecorder()
+		handler(w, req)
+		if w.Code != want || calls != count || want >= 400 && w.Body.Len() != 0 ||
+			(want == 429 || want == 503) && w.Header().Get("Retry-After") == "" {
+			t.Fatalf("got %d with %d calls", w.Code, calls)
+		}
+	}
+	ask("b", false, 200, 1)
+	ask("b", false, 200, 1)
+	for i := 2; i <= 4; i++ {
+		ask("b", true, 200, i)
+	}
+	ask("b", true, 503, 5)
+	ask("c", true, 429, 5)
+	ask("c", false, 200, 5) // failed refresh kept the last valid answer
+	e.Current.KnownCost = tenth(27)
+	ask("0", true, 409, 5)
+	ask("d", false, 200, 6)
+	ask("d", true, 429, 6)
+	e.Previous.GridKWh = tenth(44)
+	ask("e", false, 200, 7)
+	ask("f", false, 200, 7)
+	ask("f", true, 429, 7)
 }
 
 func TestAdviceModesShareBudgetAndBindPriorEvidence(t *testing.T) {

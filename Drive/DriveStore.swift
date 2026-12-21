@@ -49,7 +49,10 @@ final class DriveStore {
             let example = process.arguments[index + 1]
             guard example != "welcome" else { return }
             demo()
-            if example == "offline" {
+            if example == "report-edit" {
+                // Make the monthly fixture editable regardless of the current day.
+                reading?.charges = archive?.charges
+            } else if example == "offline" {
                 source = .history
                 clearArchive()
                 reading = reading?.summary
@@ -217,7 +220,7 @@ final class DriveStore {
         }
     }
 
-    func remember(_ result: ReportResult, for period: ReportPeriod) {
+    func remember(_ result: ReportResult?, for period: ReportPeriod) {
         reportResults[period] = result
     }
 
@@ -236,11 +239,14 @@ final class DriveStore {
         }
     }
 
-    func loadHistory(force: Bool = false) async {
+    @discardableResult
+    func loadHistory(force: Bool = false) async -> Bool {
         guard !isDemo, !needsSignIn, let current = connection, current.source == .history,
-              let snapshot = reading, let scope = snapshot.archiveScope, let zone = snapshot.zone, let checkedAt,
-              force || archive?.checked != checkedAt else { return }
-        guard let token = current.validToken else { try? expireSession(); return }
+              let snapshot = reading, let scope = snapshot.archiveScope, let zone = snapshot.zone, let checkedAt
+        else { return false }
+        guard let token = current.validToken else { try? expireSession(); return false }
+        // A confirmed price edit invalidates the revision without changing the dashboard timestamp.
+        if !force, archive?.version != nil, archive?.checked == checkedAt { return true }
         cancelHistoryLoad()
         let generation = historyGeneration
         loadingHistory = true
@@ -254,15 +260,17 @@ final class DriveStore {
                 return try await reader.historyPage(offset: offset, token: token)
             }
             try Task.checkCancellation()
-            guard isCurrent(generation, token, checkedAt) else { return }
+            guard isCurrent(generation, token, checkedAt) else { return false }
             install(copy, on: snapshot)
+            return true
         } catch ReadFailure.signIn {
             if historyGeneration == generation { try? expireSession() }
         } catch {
-            guard historyGeneration == generation, !Task.isCancelled else { return }
+            guard historyGeneration == generation, !Task.isCancelled else { return false }
             historyMessage = archive == nil ? "Couldn’t load lifetime history. Only recent records are available."
                                             : "Couldn’t update lifetime history. Showing the last complete copy."
         }
+        return false
     }
 
     private func isCurrent(_ generation: UUID, _ token: String, _ checked: Date) -> Bool {

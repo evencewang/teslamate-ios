@@ -10,8 +10,9 @@ import (
 )
 
 type analysisService struct {
-	read  func(context.Context, string, string, int64, string) (reportEvidence, error)
-	write func(context.Context, reportEvidence) (adviceResult, error)
+	reanalyze bool
+	read      func(context.Context, string, string, int64, string) (reportEvidence, error)
+	write     func(context.Context, reportEvidence) (adviceResult, error)
 }
 
 const analysisSchema = `{"type":"object","properties":{"summary":{"type":"string"},"detail":{"type":"string"},"tasks":{"type":"array","items":{"type":"string","enum":["prices","distance","coverage","usage","charging","range"]}}},"required":["summary","detail","tasks"],"additionalProperties":false}`
@@ -37,10 +38,11 @@ func (r reportEvidence) forModel() reportEvidence {
 		if p.Paired < 2 || p.AddedCharges-p.Paired == 1 || p.GridCharges-p.Paired == 1 {
 			p.EfficiencyPercent = reportMetric{}
 		}
-		if p.Priced < 2 {
+		// Successive partial totals could reveal each newly entered price.
+		if p.Priced < 2 || p.Priced != p.Charges {
 			p.KnownCost = reportMetric{}
 		}
-		if p.RateCharges < 2 || p.Priced-p.RateCharges == 1 || p.GridCharges-p.RateCharges == 1 {
+		if !p.KnownCost.Valid || p.RateCharges < 2 || p.Priced-p.RateCharges == 1 || p.GridCharges-p.RateCharges == 1 {
 			p.GridPricePerKWh = reportMetric{}
 		}
 	}
