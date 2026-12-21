@@ -64,7 +64,8 @@ struct Rollup: Sendable {
     private(set) var estimatedKm: Double?
     private(set) var energyKWh: Double?
     private(set) var cost: Double?
-    private var duration = 0.0, consumptionKm = 0.0
+    private var duration = 0.0
+    private(set) var consumptionKm = 0.0
     private(set) var added = 0.0, used = 0.0
     private var efficiencyAdded = 0.0, efficiencyUsed = 0.0
     private var gridCost = 0.0, pricedGrid = 0.0

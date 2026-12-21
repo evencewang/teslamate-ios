@@ -58,6 +58,56 @@ func TestAnalyzeWire(t *testing.T) {
 	}
 }
 
+func TestStructuredAdviceWire(t *testing.T) {
+	b := newBedrock("ca-central-1", "global.anthropic.claude-sonnet-5-5", "ABSK"+strings.Repeat("s", 32))
+	report := engineReport{Zone: "Example/Private", Start: 1704067200, Revision: strings.Repeat("a", 64),
+		Highlights: &reportHighlights{Month: &chargingHighlights{Sessions: 4, Fast: 1, Other: 3, HeatingKnown: 1}}}
+	e := reportEvidence{frequency: "month", focus: report.modelFocus()}
+	e.Current.Charges, e.Current.Priced, e.Current.KnownCost = 4, 3, tenth(987.5)
+	answer := map[string]any{"summary": sampleSummary, "detail": sampleDetail, "charging": "Some charges have no recorded price.",
+		"focus": "Most charging sessions used other chargers.", "tasks": []string{"prices"}}
+	b.client.Transport = adviceRoundTrip(func(r *http.Request) (*http.Response, error) {
+		var p struct {
+			Messages     []struct{ Content []struct{ Text string } }
+			OutputConfig struct {
+				TextFormat struct {
+					Structure struct{ JSONSchema struct{ Schema string } }
+				}
+			}
+		}
+		if json.NewDecoder(r.Body).Decode(&p) != nil || p.OutputConfig.TextFormat.Structure.JSONSchema.Schema != structuredSchema {
+			t.Fatal("missing fixed sections")
+		}
+		prompt := p.Messages[0].Content[0].Text
+		if !strings.Contains(prompt, e.focus) {
+			t.Fatal("missing focus")
+		}
+		for _, x := range []string{report.Zone, report.Revision, "1704067200", "987.5", "heatingKnown", "carId", "chargeID", "latitude", "VIN", "tmcp_"} {
+			if strings.Contains(prompt, x) {
+				t.Fatal("non-aggregate or withheld field in prompt")
+			}
+		}
+		reply, _ := json.Marshal(answer)
+		data, _ := json.Marshal(map[string]any{"output": map[string]any{"message": map[string]any{"content": []any{map[string]string{"text": string(reply)}}}}, "stopReason": "end_turn"})
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
+	})
+	got, err := b.analyze(context.Background(), e)
+	if err != nil || got.Charging != answer["charging"] || got.Focus != answer["focus"] {
+		t.Fatal("valid sections missing")
+	}
+	e.focus = "unavailable"
+	got, err = b.analyze(context.Background(), e)
+	if err != nil || got.Focus == answer["focus"] || !validProse(got.Focus, 384) {
+		t.Fatal("unverified focus")
+	}
+	for _, bad := range []any{"", sampleSummary, "Unlock the vehicle.", "Total cost is ten dollars. https://example.org", nil} {
+		answer["charging"] = bad
+		if _, err = b.analyze(context.Background(), e); err == nil {
+			t.Fatal("accepted an unsafe, missing or repeated section")
+		}
+	}
+}
+
 func TestAnalysisHidesDifferencesOfOneReading(t *testing.T) {
 	p := periodEvidence{
 		reportCounts: reportCounts{Trips: 3, Measured: 3, Consumption: 2, Charges: 3, Paired: 2, Priced: 3},

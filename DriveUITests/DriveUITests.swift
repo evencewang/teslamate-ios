@@ -158,14 +158,21 @@ import XCTest
         let dates = app.staticTexts["report-dates"]
         XCTAssertTrue(dates.waitForExistence(timeout: 5))
         let weekly = dates.label
+        let spotlight = app.staticTexts["report-spotlight"]
+        XCTAssertEqual(spotlight.label, "Driving and recovery")
+        XCTAssertEqual(app.buttons["report-analyze"].label, "Preview analysis")
+        XCTAssertFalse(app.staticTexts["report-takeaway"].exists)
         app.buttons["Previous report"].tap()
         XCTAssertNotEqual(dates.label, weekly)
+        XCTAssertFalse(app.buttons["report-analyze"].exists)
         app.buttons["Next report"].tap()
         XCTAssertEqual(dates.label, weekly)
         app.buttons["Monthly"].tap()
         XCTAssertNotEqual(dates.label, weekly)
+        XCTAssertEqual(spotlight.label, "Charging mix")
         XCTAssertTrue(app.staticTexts["report-usage"].exists)
         app.buttons["Annual"].tap()
+        XCTAssertEqual(spotlight.label, "Battery capacity")
         XCTAssertTrue(app.staticTexts["report-usage"].exists)
         app.buttons["View trips"].tap()
         XCTAssertTrue(app.staticTexts["history-count"].waitForExistence(timeout: 5))
@@ -179,6 +186,8 @@ import XCTest
         app.buttons["Monthly"].tap()
         let analyze = app.buttons["report-analyze"]
         XCTAssertTrue(analyze.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["Sample explanation · No network request"].exists)
+        XCTAssertFalse(app.staticTexts["report-focus-note"].exists)
         let dates = app.staticTexts["report-dates"].label
         analyze.tap()
         let bar = app.navigationBars["Report analysis"]
@@ -189,6 +198,14 @@ import XCTest
         let explanation = app.staticTexts["report-explanation"]
         XCTAssertTrue(explanation.exists)
         XCTAssertGreaterThan(explanation.label.count, 40)
+        let charging = app.staticTexts["report-charging-note"]
+        let focus = app.staticTexts["report-focus-note"]
+        XCTAssertEqual(app.staticTexts["report-spotlight"].label, "Charging mix")
+        XCTAssertFalse(charging.label.isEmpty)
+        XCTAssertFalse(focus.label.isEmpty)
+        XCTAssertEqual(Set([title.label, explanation.label, charging.label, focus.label]).count, 4)
+        XCTAssertFalse(app.buttons["View trips"].exists)
+        XCTAssertFalse(app.buttons["View charges"].exists)
         XCTAssertGreaterThanOrEqual(title.frame.minY, bar.frame.maxY - 2)
         try app.performAccessibilityAudit(for: [.textClipped, .hitRegion, .sufficientElementDescription, .trait])
         let value = title.label

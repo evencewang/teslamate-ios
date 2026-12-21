@@ -198,6 +198,7 @@ struct Reader: Sendable {
                let scope = http.value(forHTTPHeaderField: "X-Drive-Scope"), scope.wholeMatch(of: /[a-f0-9]{64}/) != nil {
                 result.archiveScope = scope
                 result.hasArchive = true
+                if http.value(forHTTPHeaderField: "X-Drive-Consumption") == "1" { result.hasReports = true }
                 if http.value(forHTTPHeaderField: "X-Drive-Advice") == "1" {
                     result.hasAdvice = true
                     if http.value(forHTTPHeaderField: "X-Drive-Analysis") == "1" {

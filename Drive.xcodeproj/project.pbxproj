@@ -16,6 +16,8 @@
 		47D462307CD4E19ACE708C6C /* Demo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74340FEAAFDB83F9758F709B /* Demo.swift */; };
 		D16000000000000000000004 /* ReportAlerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = D16100000000000000000004 /* ReportAlerts.swift */; };
 		D16000000000000000000003 /* Reports.swift in Sources */ = {isa = PBXBuildFile; fileRef = D16100000000000000000003 /* Reports.swift */; };
+		D19000000000000000000003 /* ReportSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = D19100000000000000000003 /* ReportSections.swift */; };
+		D19000000000000000000004 /* ReportFigures.swift in Sources */ = {isa = PBXBuildFile; fileRef = D19100000000000000000004 /* ReportFigures.swift */; };
 		D16000000000000000000002 /* Insights.swift in Sources */ = {isa = PBXBuildFile; fileRef = D16100000000000000000002 /* Insights.swift */; };
 		D16000000000000000000001 /* Explore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D16100000000000000000001 /* Explore.swift */; };
 		D16000000000000000000000 /* Archive.swift in Sources */ = {isa = PBXBuildFile; fileRef = D16100000000000000000000 /* Archive.swift */; };
@@ -33,6 +35,7 @@
 		9AA329F227C69197E779FEF1 /* TripMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADB732557CD734970C20F76A /* TripMapView.swift */; };
 		BB057E9F29AD8651DF810A10 /* SnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 974737128DB3F09B2FCD9B3E /* SnapshotTests.swift */; };
 		D16000000000000000000008 /* ReportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D16100000000000000000008 /* ReportTests.swift */; };
+		D19000000000000000000008 /* ReportFiguresTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D19100000000000000000008 /* ReportFiguresTests.swift */; };
 		D16000000000000000000007 /* InsightsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D16100000000000000000007 /* InsightsTests.swift */; };
 		D16000000000000000000006 /* ExploreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D16100000000000000000006 /* ExploreTests.swift */; };
 		D16000000000000000000005 /* ArchiveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D16100000000000000000005 /* ArchiveTests.swift */; };
@@ -81,6 +84,8 @@
 		74340FEAAFDB83F9758F709B /* Demo.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Demo.swift; sourceTree = "<group>"; };
 		D16100000000000000000004 /* ReportAlerts.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ReportAlerts.swift; sourceTree = "<group>"; };
 		D16100000000000000000003 /* Reports.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Reports.swift; sourceTree = "<group>"; };
+		D19100000000000000000003 /* ReportSections.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ReportSections.swift; sourceTree = "<group>"; };
+		D19100000000000000000004 /* ReportFigures.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ReportFigures.swift; sourceTree = "<group>"; };
 		D16100000000000000000002 /* Insights.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Insights.swift; sourceTree = "<group>"; };
 		D16100000000000000000001 /* Explore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Explore.swift; sourceTree = "<group>"; };
 		D16100000000000000000000 /* Archive.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Archive.swift; sourceTree = "<group>"; };
@@ -92,6 +97,7 @@
 		94CEFC27F67F8E1B5C2D3433 /* DriveApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DriveApp.swift; sourceTree = "<group>"; };
 		974737128DB3F09B2FCD9B3E /* SnapshotTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SnapshotTests.swift; sourceTree = "<group>"; };
 		D16100000000000000000008 /* ReportTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ReportTests.swift; sourceTree = "<group>"; };
+		D19100000000000000000008 /* ReportFiguresTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ReportFiguresTests.swift; sourceTree = "<group>"; };
 		D16100000000000000000007 /* InsightsTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = InsightsTests.swift; sourceTree = "<group>"; };
 		D16100000000000000000006 /* ExploreTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ExploreTests.swift; sourceTree = "<group>"; };
 		D16100000000000000000005 /* ArchiveTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ArchiveTests.swift; sourceTree = "<group>"; };
@@ -148,6 +154,8 @@
 				74340FEAAFDB83F9758F709B /* Demo.swift */,
 				D16100000000000000000004 /* ReportAlerts.swift */,
 				D16100000000000000000003 /* Reports.swift */,
+				D19100000000000000000003 /* ReportSections.swift */,
+				D19100000000000000000004 /* ReportFigures.swift */,
 				D16100000000000000000002 /* Insights.swift */,
 				D16100000000000000000001 /* Explore.swift */,
 				D16100000000000000000000 /* Archive.swift */,
@@ -224,6 +232,7 @@
 				B0F7B4DF2E46F61E5852D214 /* ReaderTests.swift */,
 				974737128DB3F09B2FCD9B3E /* SnapshotTests.swift */,
 				D16100000000000000000008 /* ReportTests.swift */,
+				D19100000000000000000008 /* ReportFiguresTests.swift */,
 				D16100000000000000000007 /* InsightsTests.swift */,
 				D16100000000000000000006 /* ExploreTests.swift */,
 				D16100000000000000000005 /* ArchiveTests.swift */,
@@ -376,6 +385,8 @@
 				47D462307CD4E19ACE708C6C /* Demo.swift in Sources */,
 				D16000000000000000000004 /* ReportAlerts.swift in Sources */,
 				D16000000000000000000003 /* Reports.swift in Sources */,
+				D19000000000000000000003 /* ReportSections.swift in Sources */,
+				D19000000000000000000004 /* ReportFigures.swift in Sources */,
 				D16000000000000000000002 /* Insights.swift in Sources */,
 				D16000000000000000000001 /* Explore.swift in Sources */,
 				D16000000000000000000000 /* Archive.swift in Sources */,
@@ -402,6 +413,7 @@
 				E8BA37CAB3EE81A639290528 /* ReaderTests.swift in Sources */,
 				BB057E9F29AD8651DF810A10 /* SnapshotTests.swift in Sources */,
 				D16000000000000000000008 /* ReportTests.swift in Sources */,
+				D19000000000000000000008 /* ReportFiguresTests.swift in Sources */,
 				D16000000000000000000007 /* InsightsTests.swift in Sources */,
 				D16000000000000000000006 /* ExploreTests.swift in Sources */,
 				D16000000000000000000005 /* ArchiveTests.swift in Sources */,
@@ -445,7 +457,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 18;
+				CURRENT_PROJECT_VERSION = 19;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
@@ -465,7 +477,7 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 18;
+				CURRENT_PROJECT_VERSION = 19;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
@@ -541,7 +553,7 @@
 			buildSettings = {
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 18;
+				CURRENT_PROJECT_VERSION = 19;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
@@ -562,7 +574,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 18;
+				CURRENT_PROJECT_VERSION = 19;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Drive/Info.plist;
@@ -590,7 +602,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 18;
+				CURRENT_PROJECT_VERSION = 19;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Drive/Info.plist;
@@ -681,7 +693,7 @@
 			buildSettings = {
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 18;
+				CURRENT_PROJECT_VERSION = 19;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;

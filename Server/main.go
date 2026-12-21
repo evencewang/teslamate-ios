@@ -78,6 +78,25 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 		analysis := r.Header.Values("X-Drive-Analysis")
 		revisions := r.Header.Values("X-Drive-Revision")
 		reanalyze := r.Header.Values("X-Drive-Reanalyze")
+		modes, starts := r.Header.Values("X-Drive-Consumption"), r.Header.Values("X-Drive-Start")
+		if len(modes) > 0 || len(starts) > 0 {
+			if !canRead || archive.engine == nil || len(r.Header.Values("Origin")) > 0 || len(r.Header.Values("Sec-Fetch-Site")) > 0 {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			if len(modes) != 1 || len(offsets) > 0 || len(revisions) != 1 || len(r.Header.Values("X-Drive-Cost")) > 0 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if get && len(starts) == 1 && len(periods)+len(analysis)+len(reanalyze) == 0 {
+				archive.engine.serve(w, r.WithContext(ctx))
+				return
+			}
+			if !report || modes[0] != "1" || len(analysis) != 1 || len(starts) != 0 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
 		if len(reanalyze) > 0 && (!report || len(analysis) != 1 || len(reanalyze) != 1 || reanalyze[0] != "1") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -135,6 +154,9 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 		if canRead {
 			w.Header().Set("X-Drive-Archive", "1")
 			w.Header().Set("X-Drive-Scope", scope)
+			if archive.engine != nil {
+				w.Header().Set("X-Drive-Consumption", "1")
+			}
 			if adviceEnabled {
 				w.Header().Set("X-Drive-Advice", "1")
 				if archive.analysis {

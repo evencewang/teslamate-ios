@@ -1,0 +1,9 @@
+# Optional. Set the MCP hostname without scheme or path. Only a car-bound reports key belongs here.
+services:
+  drive:
+    environment:
+      DRIVE_MCP_REPORTS: "1"
+      MCP_REPORT_HOST: ${MCP_REPORT_HOST:?Dedicated MCP hostname required}
+      MCP_REPORT_CAR_ID: ${MCP_REPORT_CAR_ID:?Approved TeslaMate car ID required}
+    volumes:
+      - ./mcp-report-key:/run/secrets/mcp-report-key:ro

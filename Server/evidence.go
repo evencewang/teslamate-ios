@@ -35,6 +35,7 @@ type periodEvidence struct {
 }
 
 type reportEvidence struct {
+	frequency, focus         string         // Explicitly projected separately for structured analysis.
 	Current                  periodEvidence `json:"current"`
 	Previous                 periodEvidence `json:"previous"`
 	ComparableDriving        bool           `json:"comparableDriving"`

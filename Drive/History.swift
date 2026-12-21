@@ -541,7 +541,7 @@ extension View {
     }
 }
 
-private struct HistoryChart: View {
+struct HistoryChart: View {
     let bins: [HistoryBin]
     let snapshot: Snapshot
     let charging: Bool

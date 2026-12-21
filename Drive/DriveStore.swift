@@ -320,10 +320,11 @@ final class DriveStore {
             current.months = months
         }
         reading = current
-        if var copy = archive, let i = copy.charges.firstIndex(where: { $0.key == charge.key }) {
-            copy.charges[i].cost = total
+        cancelHistoryLoad()
+        reportResults.removeAll()
+        if var copy = archive {
+            if let i = copy.charges.firstIndex(where: { $0.key == charge.key }) { copy.charges[i].cost = total }
             copy.version = nil
-            cancelHistoryLoad()
             install(copy, on: current)
         }
     }
@@ -369,7 +370,9 @@ final class DriveStore {
                 clearArchive()
                 current.historyKey = nil
             }
-            if snapshot.hasAdvice != true || snapshot.hasAnalysis != reading?.hasAnalysis { reportResults.removeAll() }
+            if snapshot.hasAdvice != true || snapshot.hasAnalysis != reading?.hasAnalysis || snapshot.hasReports != reading?.hasReports {
+                reportResults.removeAll()
+            }
             current.update(with: snapshot, at: now)
             connection = current
             source = current.source

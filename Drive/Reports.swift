@@ -7,6 +7,7 @@ struct ConsumptionReport {
     let previous: Rollup
     let comparable: Bool
     let partial: Bool
+    let previousPartial: Bool
 
     init(_ snapshot: Snapshot, period: ReportPeriod, asOf: Date, prior: Int = 1, through: Date) {
         let calendar = snapshot.historyCalendar
@@ -19,6 +20,7 @@ struct ConsumptionReport {
         previous = Rollup(trips: trips, charges: charges, in: earlier)
         let since = snapshot.totals?.since
         partial = through < range.upperBound || (since ?? .distantFuture) > range.lowerBound
+        previousPartial = through < earlier.upperBound || (since ?? .distantFuture) > earlier.lowerBound
         comparable = calendar.canCompare(range, earlier, since: since, through: through)
             && current.trips > 0 && previous.trips > 0
             && current.consumptionTrips == current.trips && previous.consumptionTrips == previous.trips
@@ -76,8 +78,11 @@ struct ReportResult: Decodable, Equatable, Sendable {
     let summary: String?
     let detail: String?
     let tasks: [ReportTask]
+    var charging: String?
+    var focus: String?
+    var report: EngineReport?
 
-    static func decode(_ data: Data, for report: ConsumptionReport, written: Bool) throws -> Self {
+    static func decode(_ data: Data, for report: ConsumptionReport, written: Bool, snapshot: Snapshot? = nil) throws -> Self {
         guard let result = try? JSONDecoder().decode(Self.self, from: data),
               result.tasks.count <= 2, !result.tasks.isEmpty || (written && report.tasks.isEmpty),
               Set(result.tasks).count == result.tasks.count else { throw ReportFailure.invalid }
@@ -88,6 +93,15 @@ struct ReportResult: Decodable, Equatable, Sendable {
                   valid(summary, limit: 256), valid(detail, limit: 512), summary.lowercased() != detail.lowercased()
             else { throw ReportFailure.invalid }
         } else if result.summary != nil || result.detail != nil { throw ReportFailure.invalid }
+        if written, let snapshot, snapshot.hasReports == true {
+            guard let charging = result.charging, let focus = result.focus,
+                  valid(charging, limit: 384), valid(focus, limit: 384),
+                  Set([result.summary, result.detail, charging, focus].compactMap { $0?.lowercased() }).count == 4,
+                  let figures = result.report else { throw ReportFailure.invalid }
+            guard figures.matches(report, snapshot: snapshot) else { throw ReportFailure.changed }
+        } else if result.report != nil || result.charging != nil || result.focus != nil {
+            throw ReportFailure.invalid
+        }
         return result
     }
 
@@ -95,6 +109,20 @@ struct ReportResult: Decodable, Equatable, Sendable {
         (12...limit).contains(text.utf8.count)
         && text.wholeMatch(of: /[A-Za-z][A-Za-z ,.'’()–—-]+[.!?]/) != nil
         && text.firstMatch(of: /(?i:[a-z]\.[a-z]|https?|www|ABSK|unlock|passcode|password|vehicle command|api key|sign in|\b(?:disable|enable|alarm|lock|drive faster|brake|steer|start charging|stop charging|wake|autopilot|send|click|navigate|install|safety|accelerate|ignore|reset)\b)/) == nil
+    }
+}
+
+extension ReportResult {
+    init(from decoder: Decoder) throws {
+        var fields = try ReportFields(decoder)
+        start = try fields.read("start")
+        summary = try fields.optional("summary")
+        detail = try fields.optional("detail")
+        tasks = try fields.read("tasks")
+        charging = try fields.optional("charging")
+        focus = try fields.optional("focus")
+        report = try fields.optional("report")
+        guard fields.done else { throw ReportFailure.invalid }
     }
 }
 
@@ -137,30 +165,59 @@ enum ReportFailure: Error, Equatable {
 }
 
 extension Reader {
-    func reportRequest(_ period: ReportPeriod, token: String?, scope: String,
-                       start: Int64? = nil, revision: String? = nil, reanalyze: Bool = false) throws -> URLRequest {
+    private func scopedRequest(token: String?, scope: String, revision: String?) throws -> URLRequest {
         guard source == .history, let token else { throw ReadFailure.signIn }
         guard scope.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw ReadFailure.unsupported }
         var request = try request(token: token)
         request.setValue(scope, forHTTPHeaderField: "X-Drive-Scope")
+        if let revision {
+            guard revision.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw ReadFailure.unsupported }
+            request.setValue(revision, forHTTPHeaderField: "X-Drive-Revision")
+        }
+        return request
+    }
+
+    func consumptionRequest(_ report: ConsumptionReport, token: String?, scope: String, revision: String) throws -> URLRequest {
+        guard report.start > 0 else { throw ReadFailure.unsupported }
+        var request = try scopedRequest(token: token, scope: scope, revision: revision)
+        request.setValue(report.period.rawValue, forHTTPHeaderField: "X-Drive-Consumption")
+        request.setValue(String(report.start), forHTTPHeaderField: "X-Drive-Start")
+        return request
+    }
+
+    func consumption(_ report: ConsumptionReport, snapshot: Snapshot, token: String, scope: String,
+                     revision: String) async throws -> EngineReport {
+        let request = try consumptionRequest(report, token: token, scope: scope, revision: revision)
+        return try await perform(request) { bytes, response in
+            if response.url == url, (response as? HTTPURLResponse)?.statusCode == 409 { throw ReportFailure.changed }
+            let body = try await read(bytes, response: response, expected: url, type: "application/json", limit: 16_384)
+            return try EngineReport.decode(body, for: report, snapshot: snapshot)
+        }
+    }
+
+    func reportRequest(_ period: ReportPeriod, token: String?, scope: String,
+                       start: Int64? = nil, revision: String? = nil, reanalyze: Bool = false,
+                       structured: Bool = false) throws -> URLRequest {
+        var request = try scopedRequest(token: token, scope: scope, revision: revision)
         request.httpMethod = "POST"
         request.timeoutInterval = 23
         request.setValue(period.rawValue, forHTTPHeaderField: "X-Drive-Report")
-        guard (start == nil) == (revision == nil), !reanalyze || start != nil else { throw ReadFailure.unsupported }
-        if let start, let revision {
-            guard start > 0, revision.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw ReadFailure.unsupported }
-            request.setValue(revision, forHTTPHeaderField: "X-Drive-Revision")
+        guard (start == nil) == (revision == nil), (!reanalyze && !structured) || start != nil else { throw ReadFailure.unsupported }
+        if let start {
+            guard start > 0 else { throw ReadFailure.unsupported }
+            if structured { request.setValue("1", forHTTPHeaderField: "X-Drive-Consumption") }
             request.setValue(String(start), forHTTPHeaderField: "X-Drive-Analysis")
             if reanalyze { request.setValue("1", forHTTPHeaderField: "X-Drive-Reanalyze") }
         }
         return request
     }
 
-    func suggestions(_ report: ConsumptionReport, token: String, scope: String,
+    func suggestions(_ report: ConsumptionReport, snapshot: Snapshot, token: String, scope: String,
                      written: Bool, revision: String, reanalyze: Bool = false) async throws -> ReportResult {
+        let structured = written && snapshot.hasReports == true
         let request = try reportRequest(report.period, token: token, scope: scope,
                                         start: written ? report.start : nil, revision: written ? revision : nil,
-                                        reanalyze: reanalyze)
+                                        reanalyze: reanalyze, structured: structured)
         return try await perform(request) { bytes, response in
             if let http = response as? HTTPURLResponse, http.url == url {
                 if http.statusCode == 409 { throw ReportFailure.changed }
@@ -169,8 +226,8 @@ extension Reader {
                     throw ReportFailure.limited(max(1, min(3600, seconds)))
                 }
             }
-            let body = try await read(bytes, response: response, expected: url, type: "application/json", limit: 2048)
-            return try ReportResult.decode(body, for: report, written: written)
+            let body = try await read(bytes, response: response, expected: url, type: "application/json", limit: structured ? 16_384 : 2048)
+            return try ReportResult.decode(body, for: report, written: written, snapshot: snapshot)
         }
     }
 }
@@ -187,6 +244,11 @@ struct Reports: View {
     @State private var request: Task<Void, Never>?
     @State private var failure: ReportFailure?
     @State private var demoRetry = false
+    @State private var remote: EngineReport?
+    @State private var remoteVersion: String?
+    @State private var readFailed = false
+    @State private var retry = 0
+    @State private var readID = UUID()
     @Environment(\.scenePhase) private var scenePhase
 
     private var waiting: Bool { request != nil }
@@ -201,6 +263,8 @@ struct Reports: View {
     var body: some View {
         let report = ConsumptionReport(snapshot, period: period, asOf: anchor, prior: prior, through: checked)
         let selection = HistoryPeriod.covering(report.span, in: snapshot.historyCalendar)
+        let engine = verifiedReport(report)
+        let figures = engine?.evidence ?? ReportFigures(local: report)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
@@ -228,18 +292,29 @@ struct Reports: View {
                         .accessibilityLabel("Next report")
                         .disabled(waiting || prior == 1)
                     }
-                    if report.partial {
+                    if figures.current.partial {
                         Label("Partial period. History doesn’t cover all these dates.", systemImage: "clock")
                             .font(.subheadline).foregroundStyle(Color.detailText)
                     }
-                    let r = report.current
+                    if usesEngine && engine == nil {
+                        if readFailed || store.archive?.version == nil {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text("Showing local history. Refresh to check the latest readings.")
+                                    .font(.footnote).foregroundStyle(Color.detailText)
+                                Button("Refresh report") { retry += 1 }
+                                    .frame(minHeight: 44).disabled(waiting || store.loadingHistory)
+                            }
+                        } else {
+                            ProgressView("Checking TeslaMate…").font(.footnote)
+                        }
+                    }
+                    let r = figures.current
                     if r.trips == 0 && r.charges == 0 {
                         ContentUnavailableView("No recorded sessions", systemImage: "calendar",
                             description: Text("Choose a different report to see recorded activity."))
                     } else {
                         analysisButton(report)
-                        driving(report, selection)
-                        charging(r, selection)
+                        sections(report, engine: engine)
                         if !report.tasks.isEmpty {
                             Divider()
                             VStack(alignment: .leading, spacing: 4) {
@@ -260,12 +335,17 @@ struct Reports: View {
             .navigationDestination(isPresented: $showAnalysis) { analysisPage(report, selection) }
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+        .task(id: LoadKey(session: store.sessionID, revision: store.archive?.version,
+                          scope: usesEngine ? snapshot.archiveScope : nil, period: period, start: report.start, retry: retry)) {
+            await load(report)
+        }
         .onDisappear { request?.cancel() }
         .onChange(of: store.archive?.version) { _, version in
             // A save clears the revision. Our own reload can install a verified
             // revision and finish the analysis before SwiftUI delivers this change.
             if version == nil { invalidate() }
         }
+        .onChange(of: store.reading?.hasReports) { invalidate() }
         .onChange(of: store.reading?.hasAnalysis) { invalidate() }
         .onChange(of: store.reading?.hasAdvice) { invalidate() }
         .onChange(of: store.reading?.canReanalyze) { invalidate() }
@@ -289,75 +369,85 @@ struct Reports: View {
         }
     }
 
-    @ViewBuilder private func driving(_ report: ConsumptionReport, _ selection: HistoryPeriod) -> some View {
-        let r = report.current
-        if r.trips > 0 {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Est. consumption").foregroundStyle(Color.detailText)
-                let rate = r.consumptionWhKm.map { $0 * (snapshot.unit == "mi" ? 1.609344 : 1) }
-                Text(quantity(rate, unit: "Wh/\(snapshot.unit)", precision: 0))
-                    .font(.largeTitle.weight(.semibold)).monospacedDigit().accessibilityIdentifier("report-usage")
-                Text("Estimated for \(r.consumptionTrips) of \(r.trips) trips")
-                    .font(.footnote).foregroundStyle(Color.detailText)
-                metricRow(r.measuredTrips == r.trips ? "Distance" : "Measured distance",
-                          quantity(snapshot.distance(r.measuredTrips > 0 ? r.measuredKm : nil), unit: snapshot.unit))
-                metricRow("Driving time", Duration.seconds(r.drivingSeconds).formatted(.units(allowed: [.hours,.minutes], width: .narrow)))
-                metricRow("Est. driving energy", quantity(r.energyKWh, unit: "kWh"))
-                if let change = report.energyChange, let old = report.previous.energyKWh, let new = r.energyKWh {
-                    Divider().padding(.vertical, 3)
-                    Text("Compared with the previous \(period.rawValue)").font(.headline)
-                    metricRow("Est. energy change", delta(new - old))
-                    metricRow("From distance", delta(change.distance))
-                    metricRow("From consumption", delta(change.consumption))
-                    Text("Distance uses the previous rate. The rest reflects energy per \(snapshot.unit). Values are rounded.")
-                        .font(.footnote).foregroundStyle(Color.detailText)
-                } else if !report.partial {
-                    Text("Comparison needs two full periods with energy estimates for every drive.")
-                        .font(.footnote).foregroundStyle(Color.detailText)
-                }
-                sessions("View trips", selection)
+    private struct LoadKey: Equatable {
+        let session: UUID
+        let revision, scope: String?
+        let period: ReportPeriod
+        let start: Int64
+        let retry: Int
+    }
+
+    private var usesEngine: Bool {
+        !store.isDemo && snapshot.hasReports == true && store.reading?.hasReports == true
+    }
+
+    private func verifiedReport(_ report: ConsumptionReport) -> EngineReport? {
+        guard usesEngine, let version = store.archive?.version, remoteVersion == version,
+              let remote, remote.matches(report, snapshot: snapshot) else { return nil }
+        return remote
+    }
+
+    private func load(_ report: ConsumptionReport) async {
+        guard usesEngine else { return }
+        guard !waiting, let connection = store.connection, let token = connection.validToken,
+              let scope = snapshot.archiveScope, store.archive?.scope == scope else {
+            readFailed = true
+            return
+        }
+        let session = store.sessionID
+        let id = UUID()
+        readID = id
+        let refresh = readFailed || store.archive?.version == nil
+        readFailed = false
+        remote = nil
+        if refresh && retry > 0 {
+            guard await store.loadHistory(force: true) else {
+                if !Task.isCancelled && readID == id { readFailed = true }
+                return
             }
+        }
+        guard !Task.isCancelled, readID == id, store.sessionID == session else { return }
+        guard let version = store.archive?.version, store.connection?.validToken == token else {
+            readFailed = true
+            return
+        }
+        do {
+            let reader = try Reader(address: connection.host, source: connection.source)
+            let next = try await reader.consumption(report, snapshot: snapshot, token: token, scope: scope, revision: version)
+            guard !Task.isCancelled, readID == id, store.sessionID == session, store.archive?.version == version,
+                  store.connection?.validToken == token, store.reading?.archiveScope == scope else { return }
+            if let last = result(report)?.report, last.revision != next.revision { store.remember(nil, for: period) }
+            remote = next
+            remoteVersion = version
+        } catch {
+            guard !Task.isCancelled, readID == id, store.sessionID == session else { return }
+            if case ReadFailure.signIn = error { store.rejectedSession(token) }
+            if case ReportFailure.changed = error { store.remember(nil, for: period) }
+            readFailed = true
         }
     }
 
-    private func delta(_ change: Double) -> String {
-        let value = abs(change) < 0.05 ? 0 : change
-        return (value > 0 ? "+" : "") + quantity(value, unit: "kWh")
-    }
-
-    @ViewBuilder private func charging(_ r: Rollup, _ selection: HistoryPeriod) -> some View {
-        if r.charges > 0 {
-            Divider()
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Charging").font(.headline)
-                metricRow("Energy added", quantity(r.addedCharges > 0 ? r.added : nil, unit: "kWh"))
-                metricRow("Est. grid energy", quantity(r.gridCharges > 0 ? r.used : nil, unit: "kWh"))
-                if r.addedCharges < r.charges || r.gridCharges < r.charges {
-                    Text("Partial totals · Battery \(r.addedCharges) of \(r.charges) · Grid \(r.gridCharges) of \(r.charges)")
-                        .font(.footnote).foregroundStyle(Color.detailText)
-                }
-                if let ratio = r.efficiency {
-                    metricRow("Est. efficiency", ratio.formatted(.percent.precision(.fractionLength(1))))
-                    Text("\(r.efficiencyCharges) of \(r.charges) with paired readings")
-                        .font(.footnote).foregroundStyle(Color.detailText)
-                }
-                let priced = r.cost.map { snapshot.editCosts == true ? cad($0) : $0.formatted(.number.precision(.fractionLength(2))) }
-                metricRow("Known cost", priced ?? "Unavailable")
-                if let rate = r.costPerKWh {
-                    metricRow("Weighted grid price", quantity(rate, unit: snapshot.editCosts == true ? "CAD/kWh" : "per kWh", precision: 4))
-                }
-                Text("\(r.priced) of \(r.charges) priced · \(r.rateCharges) with grid prices")
-                    .font(.footnote).foregroundStyle(Color.detailText)
-                sessions("View charges", selection, charging: true)
-            }
+    @ViewBuilder private func sections(_ report: ConsumptionReport, engine: EngineReport?, answer: ReportResult? = nil) -> some View {
+        let source = store.isDemo ? "Demo data" : engine != nil ? "TeslaMate MCP" : "Local history"
+        ReportSections(snapshot: snapshot, report: report, figures: engine?.evidence ?? ReportFigures(local: report),
+                       source: source, detail: answer != nil, chargingNote: answer?.charging)
+        if let engine, engine.aboveInput > 0 {
+            Text("Efficiency excludes \(engine.aboveInput) charges where energy added exceeded grid input.")
+                .font(.footnote).foregroundStyle(Color.detailText)
         }
+        if let engine, engine.invalidCosts > 0 {
+            Text("Known cost excludes \(engine.invalidCosts) invalid prices.")
+                .font(.footnote).foregroundStyle(Color.detailText)
+        }
+        ReportSpotlight(snapshot: snapshot, report: report, highlights: engine?.highlights, commentary: answer?.focus)
     }
 
     private var written: Bool { store.isDemo || (snapshot.hasAnalysis == true && store.reading?.hasAnalysis == true) }
 
     private func result(_ report: ConsumptionReport) -> ReportResult? {
         guard let value = store.reportResults[report.period], value.start == report.start,
-              (value.summary != nil) == written else { return nil }
+              (value.summary != nil) == written, (!written || usesEngine == (value.report != nil)),
+              value.report?.matches(report, snapshot: snapshot) != false else { return nil }
         return value
     }
 
@@ -388,6 +478,7 @@ struct Reports: View {
                 .accessibilityIdentifier("report-analyze")
                 if !ready && !waiting {
                     Text(store.isDemo ? "Sample explanation · No network request"
+                         : written && usesEngine ? "Shares anonymous period totals and relevant driving, charging or battery statistics with Bedrock Global. No locations or IDs. Charges may apply."
                          : written ? "Sends distance, energy, charging, cost and coverage totals for this and the previous period to Bedrock Global. No locations or identifiers. Charges may apply."
                          : "Sends seven counts to Bedrock to rank checks. No written analysis. Charges may apply.")
                         .font(.footnote).foregroundStyle(Color.detailText)
@@ -414,7 +505,7 @@ struct Reports: View {
                             Text(verbatim: detail).accessibilityIdentifier("report-explanation")
                         }
                     }
-                    evidence(report)
+                    sections(report, engine: answer.report ?? verifiedReport(report), answer: answer)
                     if !answer.tasks.isEmpty {
                         Divider()
                         Text(written ? "What to check" : "Prioritized by Bedrock").font(.headline)
@@ -449,7 +540,12 @@ struct Reports: View {
                 } else {
                     Text("Report updated").font(.title2.weight(.semibold))
                         .accessibilityIdentifier("report-updated")
-                    evidence(report)
+                    let r = report.current
+                    if r.charges > 0 {
+                        metricRow("Known cost", r.cost.map(snapshot.historyCost) ?? "Unavailable")
+                        Text("\(r.priced) of \(r.charges) charges priced · \(r.rateCharges) with grid prices")
+                            .font(.footnote).foregroundStyle(Color.detailText)
+                    }
                     analysisButton(report)
                     Button("Back to report") { showAnalysis = false }.frame(minHeight: 44)
                 }
@@ -461,36 +557,6 @@ struct Reports: View {
         .background(Color.driveCanvas.ignoresSafeArea())
         .navigationTitle(written ? "Report analysis" : "Priorities")
         .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func evidence(_ report: ConsumptionReport) -> some View {
-        let r = report.current
-        return VStack(alignment: .leading, spacing: 8) {
-            if r.trips > 0 {
-                let multiplier = snapshot.unit == "mi" ? 1.609344 : 1.0
-                let unit = "Wh/\(snapshot.unit)"
-                metricRow("Est. consumption", quantity(r.consumptionWhKm.map { $0 * multiplier }, unit: unit, precision: 0))
-                if report.comparable {
-                    let prior = report.previous.consumptionWhKm.map { $0 * multiplier }
-                    metricRow("Previous \(report.period.rawValue)", quantity(prior, unit: unit, precision: 0))
-                }
-                metricRow("Measured distance", quantity(snapshot.distance(r.measuredTrips > 0 ? r.measuredKm : nil), unit: snapshot.unit))
-                if let change = report.energyChange {
-                    metricRow("From distance", delta(change.distance))
-                    metricRow("From consumption", delta(change.consumption))
-                }
-                Text("Energy estimates for \(r.consumptionTrips) of \(r.trips) trips")
-                    .font(.footnote).foregroundStyle(Color.detailText)
-            }
-            if r.charges > 0 {
-                metricRow("Energy added", quantity(r.addedCharges > 0 ? r.added : nil, unit: "kWh"))
-                metricRow("Known cost", r.cost.map(snapshot.historyCost) ?? "Unavailable")
-                Text("\(r.priced) of \(r.charges) charges priced · Energy recorded for \(r.addedCharges)")
-                    .font(.footnote).foregroundStyle(Color.detailText)
-            }
-            if report.partial { Text("Partial period").font(.footnote).foregroundStyle(Color.detailText) }
-        }
-        .padding(14).background(Color.primary.opacity(0.05), in: .rect(cornerRadius: 12))
     }
 
     private func invalidate() {
@@ -505,6 +571,8 @@ struct Reports: View {
         let session = store.sessionID
         let revision = store.archive?.version
         let wantsText = written
+        readID = UUID()
+        if usesEngine && remote == nil { readFailed = true }
         request = Task {
             defer {
                 if !Task.isCancelled {
@@ -553,11 +621,16 @@ struct Reports: View {
                   wantsText || !fresh.tasks.isEmpty else { failure = .changed; return }
             do {
                 let reader = try Reader(address: connection.host, source: connection.source)
-                let value = try await reader.suggestions(fresh, token: token, scope: scope, written: wantsText,
+                let value = try await reader.suggestions(fresh, snapshot: latest, token: token, scope: scope, written: wantsText,
                                                          revision: verified, reanalyze: reanalyze)
                 guard !Task.isCancelled, store.sessionID == session else { return }
                 guard current(), store.archive?.version == verified, store.archive?.checked == store.checkedAt
                 else { failure = .changed; return }
+                if let engine = value.report {
+                    remote = engine
+                    remoteVersion = verified
+                    readFailed = false
+                }
                 store.remember(value, for: report.period)
             } catch {
                 guard !Task.isCancelled, store.sessionID == session else { return }
@@ -591,6 +664,15 @@ private extension ConsumptionReport {
             overview = "Check the coverage before comparing energy use."
             detail = "There isn’t enough matched driving data for a complete comparison. Start with the readings available for this period."
         }
-        return ReportResult(start: start, summary: overview, detail: detail, tasks: Array(tasks.prefix(2)))
+        let charging = current.charges == 0 ? "There were no recorded charges in this period."
+            : current.priced < current.charges ? "Add missing prices before you compare spending."
+            : "All recorded charges have a price. Compare the grid energy with the amount added."
+        let focus = switch period {
+        case .week: "Motion and power readings are needed to estimate recovery."
+        case .month: "Charger types help separate fast charges from other sessions."
+        case .year: "Usable capacity is estimated from qualifying charges."
+        }
+        return ReportResult(start: start, summary: overview, detail: detail, tasks: Array(tasks.prefix(2)),
+                            charging: charging, focus: focus)
     }
 }

@@ -164,18 +164,30 @@ func (b *bedrock) recommend(ctx context.Context, counts reportCounts) ([]string,
 }
 
 type adviceResult struct {
-	Start   int64    `json:"start"`
-	Tasks   []string `json:"tasks"`
-	Summary string   `json:"summary,omitempty"`
-	Detail  string   `json:"detail,omitempty"`
+	Start    int64         `json:"start"`
+	Tasks    []string      `json:"tasks"`
+	Summary  string        `json:"summary,omitempty"`
+	Detail   string        `json:"detail,omitempty"`
+	Charging string        `json:"charging,omitempty"`
+	Focus    string        `json:"focus,omitempty"`
+	Report   *engineReport `json:"report,omitempty"`
 }
 
 type adviceInput struct {
-	start    int64
-	scope    string
-	counts   reportCounts
-	evidence reportEvidence
-	written  bool
+	reportRevision string
+	start          int64
+	scope          string
+	counts         reportCounts
+	evidence       reportEvidence
+	written        bool
+}
+
+func (r reportEvidence) changed(next reportEvidence) bool {
+	// Losing or regaining optional readings alone cannot unlock an extra paid call.
+	if r.focus == "unavailable" || next.focus == "unavailable" {
+		r.focus = next.focus
+	}
+	return r != next
 }
 
 type adviceEntry struct {
@@ -186,8 +198,8 @@ type adviceEntry struct {
 // The two modes share a rolling budget, but a legacy request cannot evict
 // the last verified evidence or turn an unchanged report into a free retry.
 type adviceWindow struct {
-	legacy, written adviceEntry
-	attempts        [5]time.Time
+	legacy, written, sections adviceEntry
+	attempts                  [5]time.Time
 }
 
 func (window *adviceWindow) reserve(now time.Time, expanded, changed bool) time.Duration {
@@ -206,7 +218,7 @@ func (window *adviceWindow) reserve(now time.Time, expanded, changed bool) time.
 	return 0
 }
 
-func configuredAdvice(db *sql.DB, written, reanalyze bool) http.HandlerFunc {
+func configuredAdvice(db *sql.DB, written, reanalyze bool, engine *consumptionEngine) http.HandlerFunc {
 	if os.Getenv("DRIVE_ADVICE") != "1" {
 		return nil
 	}
@@ -222,6 +234,7 @@ func configuredAdvice(db *sql.DB, written, reanalyze bool) http.HandlerFunc {
 	if written {
 		analysis = &analysisService{
 			reanalyze: reanalyze,
+			engine:    engine,
 			read: func(ctx context.Context, period, scope string, start int64, revision string) (reportEvidence, error) {
 				return readEvidence(ctx, db, period, scope, start, revision)
 			},
@@ -268,8 +281,24 @@ func adviceHandler(read func(context.Context, string, string) (int64, reportCoun
 		}
 		defer lock.Unlock()
 		var err error
+		var report *engineReport
 		if input.written {
-			input.evidence, err = analysis.read(r.Context(), period, input.scope, input.start, revisions[0])
+			if analysis.engine != nil {
+				value, loadErr := analysis.engine.load(r.Context(), period, input.scope, input.start, revisions[0], true)
+				if loadErr != nil {
+					reportError(w, loadErr)
+					return
+				}
+				report = &value
+				input.evidence = value.Evidence
+				if r.Header.Get("X-Drive-Consumption") == "1" {
+					input.evidence.frequency = period
+					input.evidence.focus = value.modelFocus()
+					input.reportRevision = value.Revision
+				}
+			} else {
+				input.evidence, err = analysis.read(r.Context(), period, input.scope, input.start, revisions[0])
+			}
 			if errors.Is(err, sql.ErrNoRows) {
 				w.WriteHeader(409)
 				return
@@ -289,7 +318,9 @@ func adviceHandler(read func(context.Context, string, string) (int64, reportCoun
 			windows[period] = window
 		}
 		entry := &window.legacy
-		if input.written {
+		if input.evidence.frequency != "" {
+			entry = &window.sections
+		} else if input.written {
 			entry = &window.written
 		}
 		force := expanded && input.written && r.Header.Get("X-Drive-Reanalyze") == "1"
@@ -297,7 +328,7 @@ func adviceHandler(read func(context.Context, string, string) (int64, reportCoun
 			// Only the database can establish a material change. The archive
 			// revision itself also changes for edits outside the report.
 			last := entry.input
-			changed := input.written && last.scope == input.scope && last.start == input.start && last.evidence != input.evidence
+			changed := input.written && last.scope == input.scope && last.start == input.start && last.evidence.changed(input.evidence)
 			if remaining := window.reserve(time.Now(), expanded, changed); remaining > 0 {
 				w.Header().Set("Retry-After", strconv.Itoa(1+int(remaining/time.Second)))
 				w.WriteHeader(429)
@@ -322,7 +353,21 @@ func adviceHandler(read func(context.Context, string, string) (int64, reportCoun
 			result.Start = input.start
 			entry.result = result
 		}
+		reply := entry.result
+		if report != nil {
+			// Reject a price or history change that landed while Sonnet was running.
+			if _, err := analysis.engine.read(r.Context(), period, input.scope, input.start, revisions[0], true); err != nil {
+				reportError(w, err)
+				return
+			}
+			if r.Header.Get("X-Drive-Consumption") == "1" {
+				reply.Report = report
+			} else {
+				// Earlier mobile versions accept only the small summary response.
+				reply.Charging, reply.Focus = "", ""
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(entry.result)
+		json.NewEncoder(w).Encode(reply)
 	}
 }

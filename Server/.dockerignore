@@ -8,3 +8,6 @@
 !advice.go
 !analysis.go
 !evidence.go
+!mcp.go
+!highlights.go
+!reports.go

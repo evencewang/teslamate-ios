@@ -98,6 +98,60 @@ final class ReportTests: XCTestCase {
         XCTAssertEqual(cleared, 4)
     }
 
+    func testViewingHistoricalFiguresNeverRequestsAnalysis() throws {
+        let reader = try Reader(address: "cars.example.org", source: .history)
+        let scope = String(repeating: "b", count: 64)
+        let revision = String(repeating: "a", count: 64)
+        let now = Date()
+        let report = ConsumptionReport(sample, period: .month, asOf: now, prior: 2, through: now)
+        let read = try reader.consumptionRequest(report, token: "fixture", scope: scope, revision: revision)
+        XCTAssertEqual(read.url, reader.url)
+        XCTAssertEqual(read.httpMethod, "GET")
+        XCTAssertNil(read.httpBody)
+        XCTAssertFalse(read.httpShouldHandleCookies)
+        XCTAssertEqual(read.value(forHTTPHeaderField: "Cookie"), "CF_Authorization=fixture")
+        XCTAssertEqual(read.value(forHTTPHeaderField: "X-Drive-Scope"), scope)
+        XCTAssertEqual(read.value(forHTTPHeaderField: "X-Drive-Revision"), revision)
+        XCTAssertEqual(read.value(forHTTPHeaderField: "X-Drive-Consumption"), "month")
+        XCTAssertEqual(read.value(forHTTPHeaderField: "X-Drive-Start"), String(report.start))
+        for header in ["X-Drive-Report", "X-Drive-Analysis", "X-Drive-Reanalyze"] {
+            XCTAssertNil(read.value(forHTTPHeaderField: header), header)
+        }
+        for token: String? in [nil, "", "bad token"] {
+            XCTAssertThrowsError(try reader.consumptionRequest(report, token: token, scope: scope, revision: revision))
+        }
+        XCTAssertThrowsError(try reader.consumptionRequest(report, token: "fixture", scope: "bad", revision: revision))
+        XCTAssertThrowsError(try reader.consumptionRequest(report, token: "fixture", scope: scope, revision: "bad"))
+        let standard = try Reader(address: reader.host, source: .standard)
+        XCTAssertThrowsError(try standard.consumptionRequest(report, token: "fixture", scope: scope, revision: revision))
+    }
+
+    func testReportAccessRequiresScopedHistoryAndDoesNotGrantAnalysis() async throws {
+        let reader = try Reader(address: "cars.example.org", source: .history)
+        let days = (1...7).map { Day(day: Date(timeIntervalSince1970: Double($0 * 86400)), km: 5, kWh: 0) }
+        var snapshot = Snapshot(unit: "km", state: "asleep", week: days, trips: [], charges: [], zone: "UTC")
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        let data = try encoder.encode(snapshot)
+        for scope in ["bad", String(repeating: "b", count: 64)] {
+            let headers = ["Content-Type": "application/json", "X-Drive-Archive": "1",
+                           "X-Drive-Consumption": "1", "X-Drive-Scope": scope]
+            let response = try XCTUnwrap(HTTPURLResponse(url: reader.url, statusCode: 200, httpVersion: nil, headerFields: headers))
+            let bytes = AsyncStream<UInt8> { stream in
+                for byte in data { stream.yield(byte) }
+                stream.finish()
+            }
+            let reading = try await reader.decode(bytes, response: response)
+            XCTAssertEqual(reading.hasReports, scope == "bad" ? nil : true)
+            XCTAssertNil(reading.hasAdvice)
+            XCTAssertNil(reading.hasAnalysis)
+            XCTAssertNil(reading.canReanalyze)
+            XCTAssertNil(reading.summary.hasReports)
+        }
+        snapshot.hasReports = true
+        XCTAssertThrowsError(try Snapshot.decode(encoder.encode(snapshot)))
+    }
+
     func testWrittenReportRequiresScopeStartAndRevision() throws {
         let reader = try Reader(address: "cars.example.org", source: .history)
         let scope = String(repeating: "b", count: 64)
@@ -111,6 +165,21 @@ final class ReportTests: XCTestCase {
         XCTAssertEqual(write.url, reader.url)
         XCTAssertNil(write.httpBody)
         XCTAssertNil(write.value(forHTTPHeaderField: "X-Drive-Reanalyze"))
+        XCTAssertNil(write.value(forHTTPHeaderField: "X-Drive-Consumption"))
+        let structured = try reader.reportRequest(.month, token: "sample", scope: scope, start: 123,
+                                                  revision: version, structured: true)
+        XCTAssertEqual(structured.url, reader.url)
+        XCTAssertEqual(structured.httpMethod, "POST")
+        XCTAssertEqual(structured.value(forHTTPHeaderField: "Cookie"), "CF_Authorization=sample")
+        XCTAssertEqual(structured.value(forHTTPHeaderField: "X-Drive-Scope"), scope)
+        XCTAssertEqual(structured.value(forHTTPHeaderField: "X-Drive-Revision"), version)
+        XCTAssertEqual(structured.value(forHTTPHeaderField: "X-Drive-Report"), "month")
+        XCTAssertEqual(structured.value(forHTTPHeaderField: "X-Drive-Analysis"), "123")
+        XCTAssertEqual(structured.value(forHTTPHeaderField: "X-Drive-Consumption"), "1")
+        XCTAssertNil(structured.value(forHTTPHeaderField: "X-Drive-Start"))
+        XCTAssertNil(structured.value(forHTTPHeaderField: "X-Drive-Reanalyze"))
+        XCTAssertNil(structured.httpBody)
+        XCTAssertThrowsError(try reader.reportRequest(.month, token: "sample", scope: scope, structured: true))
         let again = try reader.reportRequest(.month, token: "sample", scope: scope, start: 123, revision: version, reanalyze: true)
         XCTAssertEqual(again.value(forHTTPHeaderField: "X-Drive-Reanalyze"), "1")
         XCTAssertNil(again.httpBody)
