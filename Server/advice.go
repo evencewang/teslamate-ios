@@ -200,6 +200,8 @@ type adviceEntry struct {
 type adviceWindow struct {
 	legacy, written, sections adviceEntry
 	attempts                  [5]time.Time
+	// The library is bound to a single car. Only verified non-empty periods enter here.
+	dated map[int64]reportEvidence
 }
 
 func (window *adviceWindow) reserve(now time.Time, expanded, changed bool) time.Duration {
@@ -218,7 +220,7 @@ func (window *adviceWindow) reserve(now time.Time, expanded, changed bool) time.
 	return 0
 }
 
-func configuredAdvice(db *sql.DB, written, reanalyze bool, engine *consumptionEngine) http.HandlerFunc {
+func configuredAdvice(db *sql.DB, written, reanalyze bool, engine *consumptionEngine, library *reportLibrary) http.HandlerFunc {
 	if os.Getenv("DRIVE_ADVICE") != "1" {
 		return nil
 	}
@@ -235,6 +237,7 @@ func configuredAdvice(db *sql.DB, written, reanalyze bool, engine *consumptionEn
 		analysis = &analysisService{
 			reanalyze: reanalyze,
 			engine:    engine,
+			library:   library,
 			read: func(ctx context.Context, period, scope string, start int64, revision string) (reportEvidence, error) {
 				return readEvidence(ctx, db, period, scope, start, revision)
 			},
@@ -282,16 +285,31 @@ func adviceHandler(read func(context.Context, string, string) (int64, reportCoun
 		defer lock.Unlock()
 		var err error
 		var report *engineReport
+		var library *reportLibrary
+		mode := r.Header.Get("X-Drive-Consumption")
+		if mode == "saved" && (!input.written || analysis.engine == nil || analysis.library == nil) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		structured := mode == "1" || mode == "saved"
+		latest := true
 		if input.written {
 			if analysis.engine != nil {
-				value, loadErr := analysis.engine.load(r.Context(), period, input.scope, input.start, revisions[0], true)
+				library = analysis.library
+				if library != nil && library.scope != input.scope {
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+				// Only the structured, owner-scoped library supports earlier completed periods.
+				latest = mode != "saved"
+				value, loadErr := analysis.engine.load(r.Context(), period, input.scope, input.start, revisions[0], latest)
 				if loadErr != nil {
 					reportError(w, loadErr)
 					return
 				}
 				report = &value
 				input.evidence = value.Evidence
-				if r.Header.Get("X-Drive-Consumption") == "1" {
+				if structured {
 					input.evidence.frequency = period
 					input.evidence.focus = value.modelFocus()
 					input.reportRevision = value.Revision
@@ -324,11 +342,40 @@ func adviceHandler(read func(context.Context, string, string) (int64, reportCoun
 			entry = &window.written
 		}
 		force := expanded && input.written && r.Header.Get("X-Drive-Reanalyze") == "1"
-		if force || entry.input != input || entry.result.Start == 0 {
+		var key, saved string
+		var pending *os.File
+		var newest int64
+		reply := entry.result
+		generate := force || entry.input != input || reply.Start == 0
+		if library != nil {
+			key = analysisKey(report, input)
+			page, err := library.page("", key)
+			if err != nil || key == "" {
+				w.WriteHeader(http.StatusInsufficientStorage)
+				return
+			}
+			generate = force || len(page.Items) == 0
+			if generate {
+				newest = page.newest
+				pending, err = library.prepare()
+				if err != nil {
+					w.WriteHeader(http.StatusInsufficientStorage)
+					return
+				}
+				defer discardPending(pending)
+			} else {
+				saved, reply = page.Items[0].ID, page.Items[0].Result
+			}
+		}
+		if generate {
 			// Only the database can establish a material change. The archive
 			// revision itself also changes for edits outside the report.
 			last := entry.input
 			changed := input.written && last.scope == input.scope && last.start == input.start && last.evidence.changed(input.evidence)
+			if !latest {
+				prior, ok := window.dated[input.start]
+				changed = ok && prior.changed(input.evidence)
+			}
 			if remaining := window.reserve(time.Now(), expanded, changed); remaining > 0 {
 				w.Header().Set("Retry-After", strconv.Itoa(1+int(remaining/time.Second)))
 				w.WriteHeader(429)
@@ -336,6 +383,12 @@ func adviceHandler(read func(context.Context, string, string) (int64, reportCoun
 			}
 			if last != input {
 				*entry = adviceEntry{input: input}
+			}
+			if !latest {
+				if window.dated == nil {
+					window.dated = make(map[int64]reportEvidence)
+				}
+				window.dated[input.start] = input.evidence
 			}
 			var result adviceResult
 			if input.written {
@@ -351,22 +404,31 @@ func adviceHandler(read func(context.Context, string, string) (int64, reportCoun
 				return
 			}
 			result.Start = input.start
-			entry.result = result
+			reply = result
 		}
-		reply := entry.result
 		if report != nil {
 			// Reject a price or history change that landed while Sonnet was running.
-			if _, err := analysis.engine.read(r.Context(), period, input.scope, input.start, revisions[0], true); err != nil {
+			if _, err := analysis.engine.read(r.Context(), period, input.scope, input.start, revisions[0], latest); err != nil {
 				reportError(w, err)
 				return
 			}
-			if r.Header.Get("X-Drive-Consumption") == "1" {
-				reply.Report = report
-			} else {
+			reply.Report = report
+			if library != nil {
+				if generate {
+					saved, err = library.save(pending, newest, key, reply)
+					if err != nil {
+						w.WriteHeader(http.StatusInsufficientStorage)
+						return
+					}
+				}
+				w.Header().Set("X-Drive-Saved", saved)
+			}
+			if !structured {
 				// Earlier mobile versions accept only the small summary response.
-				reply.Charging, reply.Focus = "", ""
+				reply.Charging, reply.Focus, reply.Report = "", "", nil
 			}
 		}
+		*entry = adviceEntry{input: input, result: reply}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(reply)
 	}

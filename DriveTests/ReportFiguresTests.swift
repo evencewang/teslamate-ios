@@ -194,3 +194,142 @@ final class ReportFiguresTests: XCTestCase {
         XCTAssertNil(r.energyChangeKWh)
     }
 }
+
+extension ReportFiguresTests {
+    func testSavedVersionsUseTheirOwnDatesFiguresAndProse() throws {
+        let (base, report, json) = try fixture()
+        let first = "1735689600000000000"
+        let second = "1735689600000000001"
+        let reply: [String: Any] = [
+            "start": report.start, "tasks": ["prices"],
+            "summary": "Estimated driving energy increased slightly.",
+            "detail": "You drove farther while using less energy per kilometre.",
+            "charging": "Missing prices leave the charging total incomplete.",
+            "focus": "Some charger types could not be identified.",
+            "report": try JSONSerialization.jsonObject(with: Data(json.utf8))
+        ]
+        func decode(_ data: [String: Any], _ stamp: String = first) throws -> SavedReport {
+            let object: [String: Any] = ["id": stamp, "result": data]
+            return try JSONDecoder().decode(SavedReport.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        let saved = try decode(reply)
+        XCTAssertEqual(saved.span, report.span)
+        XCTAssertEqual(saved.period, .month)
+        XCTAssertEqual(saved.zone, base.timeZone)
+        XCTAssertEqual(saved.answer.charging, reply["charging"] as? String)
+        var edited = base
+        edited.charges?[0].cost = 3
+        let now = ConsumptionReport(edited, period: .month, asOf: report.span.upperBound, through: .now)
+        XCTAssertFalse(try XCTUnwrap(saved.answer.report).matches(now, snapshot: edited))
+        XCTAssertEqual(saved.figures.current.knownCost, 0)
+        var legacy = reply
+        legacy["charging"] = nil
+        XCTAssertThrowsError(try decode(legacy))
+        legacy["focus"] = nil
+        XCTAssertEqual(try decode(legacy).answer.detail, saved.answer.detail)
+        for stamp in ["0", "../saved", "9223372036854775808", "1609459200000000000"] {
+            XCTAssertThrowsError(try decode(reply, stamp))
+        }
+        for (key, value) in [("tasks", ["range"] as Any), ("tasks", ["prices", "prices"]),
+                             ("summary", "See https://example.test."), ("start", 42), ("vin", "private")] {
+            var changed = reply
+            changed[key] = value
+            XCTAssertThrowsError(try decode(changed))
+        }
+        func page(_ keys: [String], more: Bool = false) throws -> SavedPage {
+            let body: [String: Any] = ["items": keys.map { ["id": $0, "result": reply] as [String: Any] }, "more": more]
+            return try JSONDecoder().decode(SavedPage.self, from: JSONSerialization.data(withJSONObject: body))
+        }
+        XCTAssertEqual(try page([second, first]).items.map(\.id), [second, first])
+        XCTAssertThrowsError(try page([first, second]))
+        XCTAssertThrowsError(try page([first, first]))
+        XCTAssertThrowsError(try page([], more: true))
+    }
+
+    func testLibraryReadHasNoAnalysisHeadersAndChecksOwnerScope() async throws {
+        let reader = try Reader(address: "cars.example.org", source: .history)
+        let scope = String(repeating: "c", count: 64)
+        let cursor = "1735689600000000000"
+        let first = try reader.savedRequest(token: "token", scope: scope, before: nil)
+        XCTAssertEqual(first.value(forHTTPHeaderField: "X-Drive-Saved"), "first")
+        let request = try reader.savedRequest(token: "token", scope: scope, before: cursor)
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Drive-Saved"), cursor)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Drive-Scope"), scope)
+        XCTAssertNil(request.httpBody)
+        for header in ["Analysis", "Report", "Reanalyze", "Consumption", "Archive", "Revision"] {
+            XCTAssertNil(request.value(forHTTPHeaderField: "X-Drive-\(header)"))
+        }
+        XCTAssertThrowsError(try reader.savedRequest(token: nil, scope: scope, before: nil))
+        XCTAssertThrowsError(try reader.savedRequest(token: "token", scope: "no", before: nil))
+        XCTAssertThrowsError(try reader.savedRequest(token: "token", scope: scope, before: "../test"))
+        let standard = try Reader(address: reader.host, source: .standard)
+        XCTAssertThrowsError(try standard.savedRequest(token: "token", scope: scope, before: nil))
+        for value in [scope, "", String(repeating: "b", count: 64)] {
+            let headers = ["Content-Type": "application/json", "X-Drive-Saved": "1", "X-Drive-Scope": value]
+            let response = try XCTUnwrap(HTTPURLResponse(url: reader.url, statusCode: 200, httpVersion: nil, headerFields: headers))
+            let bytes = AsyncStream<UInt8> { stream in
+                for byte in #"{"items":[],"more":false}"#.utf8 { stream.yield(byte) }
+                stream.finish()
+            }
+            do {
+                let result = try await reader.decodeSaved(bytes, response: response, scope: scope, before: nil)
+                XCTAssertEqual(value, scope)
+                XCTAssertTrue(result.items.isEmpty)
+            } catch ReportFailure.invalid { XCTAssertNotEqual(scope, value) }
+        }
+        let conflict = try XCTUnwrap(HTTPURLResponse(url: reader.url, statusCode: 409, httpVersion: nil, headerFields: nil))
+        do {
+            _ = try await reader.decodeSaved(AsyncStream<UInt8> { $0.finish() }, response: conflict, scope: scope, before: nil)
+            XCTFail("A different car cannot keep the library open")
+        } catch ReportFailure.changed {}
+    }
+
+    func testPastPeriodNeedsLibraryAndACompleteCalendarWindow() throws {
+        var (s, report, _) = try fixture()
+        s.hasAdvice = true
+        s.hasAnalysis = true
+        s.hasReports = true
+        let now = report.span.upperBound.addingTimeInterval(75 * 86400)
+        XCTAssertFalse(s.canAnalyze(.month, span: report.span, now: now))
+        s.hasSavedReports = true
+        XCTAssertTrue(s.canAnalyze(.month, span: report.span, now: now))
+        XCTAssertFalse(s.canAnalyze(.month, span: report.span, now: report.span.lowerBound))
+        XCTAssertFalse(s.canAnalyze(.week, span: report.span, now: now))
+        XCTAssertFalse(s.canAnalyze(.month, span: report.span.lowerBound.addingTimeInterval(1)..<report.span.upperBound, now: now))
+        s.hasAdvice = nil
+        XCTAssertFalse(s.canAnalyze(.month, span: report.span, now: now))
+    }
+
+    func testSavedReceiptMustBeFreshAndZoneUsesTheServerName() throws {
+        let (initial, report, wire) = try fixture()
+        var snapshot = initial
+        snapshot.zone = "UTC"
+        snapshot.hasReports = true
+        snapshot.hasAnalysis = true
+        snapshot.hasAdvice = true
+        snapshot.hasSavedReports = true
+        snapshot.canReanalyze = true
+        let calendar = snapshot.historyCalendar
+        let span = calendar.span(.month, containing: report.span.lowerBound)
+        let previous = ReportPeriod.month.interval(in: calendar, asOf: span.lowerBound)
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any])
+        payload["zone"] = "UTC"
+        payload["start"] = Int64(span.lowerBound.timeIntervalSince1970)
+        payload["end"] = Int64(span.upperBound.timeIntervalSince1970)
+        payload["previousStart"] = Int64(previous.lowerBound.timeIntervalSince1970)
+        let engine = try JSONDecoder().decode(EngineReport.self, from: JSONSerialization.data(withJSONObject: payload))
+        let answer = ReportResult(start: engine.start, summary: "There are missing prices.",
+                                  detail: "Check the recorded costs.", tasks: [.prices], report: engine)
+        let id = "1735689600000000000"
+        let saved = try SavedReport(id: id, answer: answer)
+        XCTAssertTrue(saved.canRegenerate(with: snapshot))
+        snapshot.zone = "America/Halifax"
+        XCTAssertFalse(saved.canRegenerate(with: snapshot))
+        XCTAssertNoThrow(try SavedReport.checkReceipt("1735689600000000001", end: span.upperBound, after: id))
+        for invalid in [nil, id, "1735689599999999999", "xyz"] {
+            XCTAssertThrowsError(try SavedReport.checkReceipt(invalid, end: span.upperBound, after: id))
+        }
+        XCTAssertThrowsError(try SavedReport.checkReceipt("1609459200000000000", end: span.upperBound, after: nil))
+    }
+}

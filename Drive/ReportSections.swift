@@ -2,7 +2,8 @@ import SwiftUI
 
 struct ReportSections: View {
     let snapshot: Snapshot
-    let report: ConsumptionReport
+    let period: ReportPeriod
+    let report: ConsumptionReport?
     let figures: ReportFigures
     let source: String
     let detail: Bool
@@ -15,7 +16,7 @@ struct ReportSections: View {
             driving
             Divider()
             comparison
-            if !detail { activity }
+            if !detail, let report { activity(report) }
             Divider()
             charging
         }
@@ -45,7 +46,7 @@ struct ReportSections: View {
                 if r.energyTrips < r.measuredTrips, let km = r.energyTripKm {
                     note("Distance with energy estimates · \(quantity(snapshot.distance(km), unit: snapshot.unit))")
                 }
-                if !detail { link(charging: false) }
+                if !detail, let report { link(report, charging: false) }
             } else {
                 note("No completed trips recorded.")
             }
@@ -55,7 +56,7 @@ struct ReportSections: View {
     private var comparison: some View {
         let previous = figures.previous
         return VStack(alignment: .leading, spacing: 8) {
-            Text("Compared with the previous \(report.period.rawValue)")
+            Text("Compared with the previous \(period.rawValue)")
                 .font(.headline).accessibilityAddTraits(.isHeader)
             if figures.comparableDriving {
                 metricRow("Previous distance", quantity(snapshot.distance(previous.measuredKm), unit: snapshot.unit))
@@ -64,17 +65,17 @@ struct ReportSections: View {
                 metricRow("Est. energy change", change(figures.energyChangeKWh))
                 metricRow("From distance", change(figures.distanceContributionKWh))
                 metricRow("From consumption", change(figures.rateContributionKWh))
-                if previous.trips == 1 { note("The previous \(report.period.rawValue) had one recorded trip.") }
+                if previous.trips == 1 { note("The previous \(period.rawValue) had one recorded trip.") }
                 if !detail {
                     note("Distance uses the previous rate. The rest reflects energy per \(snapshot.unit). Figures are rounded separately.")
                 }
             } else if figures.current.partial || previous.partial {
-                note(previous.partial ? "History doesn’t cover the full previous \(report.period.rawValue)."
-                                      : "History covers only part of this \(report.period.rawValue).")
+                note(previous.partial ? "History doesn’t cover the full previous \(period.rawValue)."
+                                      : "History covers only part of this \(period.rawValue).")
             } else if figures.current.trips == 0 || previous.trips == 0 {
                 note("Comparison needs recorded trips in both periods.")
             } else {
-                note("Comparison needs an energy estimate for every trip. The previous \(report.period.rawValue) has estimates for \(previous.energyTrips) of \(previous.trips) trips.")
+                note("Comparison needs an energy estimate for every trip. The previous \(period.rawValue) has estimates for \(previous.energyTrips) of \(previous.trips) trips.")
             }
         }
     }
@@ -105,7 +106,7 @@ struct ReportSections: View {
                 if !r.partial, !previous.partial, previous.charges > 0,
                    r.pricedCharges == r.charges, previous.pricedCharges == previous.charges,
                    let cost = r.knownCost, let prior = previous.knownCost {
-                    metricRow("Previous \(report.period.rawValue) cost", snapshot.historyCost(prior))
+                    metricRow("Previous \(period.rawValue) cost", snapshot.historyCost(prior))
                     let difference = cost - prior
                     let amount = snapshot.historyCost(abs(difference))
                     let sign = amount == snapshot.historyCost(0) ? "" : difference > 0 ? "+" : "−"
@@ -114,14 +115,14 @@ struct ReportSections: View {
                 metricRow("Weighted grid price", TrendMetric.rate.display(r.gridPricePerKWh, in: snapshot))
                 note("\(r.pricedCharges) of \(r.charges) charges priced · \(r.rateCharges) with grid prices")
                 if r.pricedCharges < r.charges { note("Known cost excludes unpriced charges.") }
-                if !detail { link(charging: true) }
+                if !detail, let report { link(report, charging: true) }
             } else {
                 note("No completed charges recorded.")
             }
         }
     }
 
-    @ViewBuilder private var activity: some View {
+    @ViewBuilder private func activity(_ report: ConsumptionReport) -> some View {
         let charging = report.current.measuredTrips == 0
         let rows = charging
             ? (snapshot.charges ?? []).filter { report.span.contains($0.end) }.map(HistoryEntry.charge)
@@ -131,7 +132,7 @@ struct ReportSections: View {
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 let metric = charging ? "Energy added" : "Distance"
-                let interval = switch report.period { case .week: "day"; case .month: "week"; case .year: "month" }
+                let interval = switch period { case .week: "day"; case .month: "week"; case .year: "month" }
                 Text("\(metric) by \(interval) (\(charging ? "kWh" : snapshot.unit))")
                     .font(.headline).accessibilityAddTraits(.isHeader)
                 if charging {
@@ -152,7 +153,7 @@ struct ReportSections: View {
         }
     }
 
-    private func link(charging: Bool) -> some View {
+    private func link(_ report: ConsumptionReport, charging: Bool) -> some View {
         NavigationLink {
             history(.covering(report.span, in: snapshot.historyCalendar), charging: charging)
         } label: {
@@ -176,14 +177,15 @@ struct ReportSections: View {
 
 struct ReportSpotlight: View {
     let snapshot: Snapshot
-    let report: ConsumptionReport
+    let period: ReportPeriod
+    let report: ConsumptionReport?
     let highlights: ReportHighlights?
     var commentary: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Divider().padding(.bottom, 6)
-            let title = switch report.period {
+            let title = switch period {
             case .week: "Driving and recovery"
             case .month: "Charging mix"
             case .year: "Battery capacity"
@@ -191,7 +193,7 @@ struct ReportSpotlight: View {
             Text(title).font(.headline).accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("report-spotlight")
             if let commentary { Text(verbatim: commentary).accessibilityIdentifier("report-focus-note") }
-            switch report.period {
+            switch period {
             case .week: driving
             case .month: charging
             case .year: capacity
@@ -212,7 +214,7 @@ struct ReportSpotlight: View {
                 metricRow("Recovered share of discharge", percent(week.regenPercent))
                 note("Driving time covered · Motion \(percent(week.motionCoverage)) · Power \(percent(week.powerCoverage))")
             }
-        } else if snapshot.trips?.contains(where: { report.span.contains($0.start) }) == false {
+        } else if let report, snapshot.trips?.contains(where: { report.span.contains($0.start) }) == false {
             note("No recorded trips started during the selected week.")
         } else {
             note("Motion and power readings are unavailable for trips starting during the selected week.")
@@ -231,7 +233,7 @@ struct ReportSpotlight: View {
             } else if month.fast > 0 {
                 note("No heater readings on the preceding drive within 30 minutes of fast charging.")
             }
-        } else if snapshot.charges?.contains(where: { report.span.contains($0.start) }) == false {
+        } else if let report, snapshot.charges?.contains(where: { report.span.contains($0.start) }) == false {
             note("No recorded charges started during the selected month.")
         } else {
             note("Charger types are unavailable for charges starting during the selected month.")
@@ -249,7 +251,7 @@ struct ReportSpotlight: View {
                 note("No comparison with an observed peak is available.")
             }
             note("Readings used · \(year.recentSamples) of \(year.samples) for the year. The estimate averages valid readings from up to ten of the latest qualifying charges ending that year.")
-        } else if report.current.charges == 0 {
+        } else if report?.current.charges == 0 {
             note("No recorded charges ended during the selected year.")
         } else {
             note("No usable capacity estimate for charges ending during the selected year.")

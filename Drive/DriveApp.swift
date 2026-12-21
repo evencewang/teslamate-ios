@@ -178,7 +178,14 @@ struct RootView: View {
         }
         .sheet(item: $report) { link in
             Group {
-                if let history = store.history, let checked = store.archive?.checked {
+                if link.saved {
+                    if let current = store.reading, store.isDemo || current.hasSavedReports == true {
+                        SavedReports(snapshot: display(current))
+                    } else {
+                        ContentUnavailableView("Saved reports unavailable", systemImage: "lock",
+                            description: Text("Sign in with the report owner’s account to open this library."))
+                    }
+                } else if let history = store.history, let checked = store.archive?.checked {
                     Reports(snapshot: display(history), checked: checked, link: link)
                 } else if store.loadingHistory || store.busy {
                     ProgressView("Loading history…")
@@ -257,6 +264,13 @@ struct RootView: View {
     }
 
     @ViewBuilder private func content(_ page: SectionID, _ snapshot: Snapshot, _ checked: Date) -> some View {
+        if page == .trends && (store.isDemo || snapshot.hasSavedReports == true) {
+            Button { report = ReportLink(period: .week, asOf: .now, saved: true) } label: {
+                VehicleRow(title: "Saved reports", symbol: "tray.full")
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("saved-reports")
+        }
         if page == .overview {
             let layout = heightClass == .compact && !typeSize.isAccessibilitySize
                 ? AnyLayout(HStackLayout(alignment: .top, spacing: 36))

@@ -1,16 +1,18 @@
 import Foundation
 
 extension Snapshot {
-    var historyCalendar: Calendar {
+    var historyCalendar: Calendar { Calendar.reporting(in: timeZone) }
+}
+
+extension Calendar {
+    static func reporting(in timeZone: TimeZone) -> Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         calendar.firstWeekday = 2
         calendar.minimumDaysInFirstWeek = 4
         return calendar
     }
-}
 
-extension Calendar {
     func span(_ component: Component, containing date: Date, offset: Int = 0) -> Range<Date> {
         guard let shifted = self.date(byAdding: component, value: offset, to: date),
               let interval = dateInterval(of: component, for: shifted) else { return date..<date }

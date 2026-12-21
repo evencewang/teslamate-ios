@@ -17,6 +17,7 @@ final class DriveStore {
     private(set) var archive: Archive?
     private(set) var history: Snapshot?
     private(set) var historyMessage: String?
+    var sampleReports = [SavedReport]()
     private(set) var reportResults = [ReportPeriod: ReportResult]()
     private(set) var loadingHistory = false
     private let historyFile: HistoryFile
@@ -239,6 +240,7 @@ final class DriveStore {
         cancelHistoryLoad()
         sessionID = UUID()
         reportResults.removeAll()
+        sampleReports.removeAll()
         archive = nil
         history = nil
         historyMessage = nil
@@ -426,7 +428,8 @@ final class DriveStore {
                 clearArchive()
                 current.historyKey = nil
             }
-            if snapshot.hasAdvice != true || snapshot.hasAnalysis != reading?.hasAnalysis || snapshot.hasReports != reading?.hasReports {
+            if snapshot.hasAdvice != true || snapshot.hasAnalysis != reading?.hasAnalysis ||
+                snapshot.hasReports != reading?.hasReports || snapshot.hasSavedReports != reading?.hasSavedReports {
                 reportResults.removeAll()
             }
             current.update(with: snapshot, at: now)

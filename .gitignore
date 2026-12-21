@@ -19,6 +19,7 @@ Server/drive-password
 Server/cost-password
 Server/bedrock-key
 Server/mcp-report-key
+Server/report-library/
 Server/secrets/
 Commands/drive-commands
 Commands/commands

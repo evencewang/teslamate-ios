@@ -111,7 +111,7 @@ struct ReportValues: Decodable, Equatable, Sendable {
 
     fileprivate var fullDriving: Bool { !partial && trips > 0 && energyTrips == trips }
 
-    fileprivate init(_ r: Rollup, partial: Bool) {
+    init(_ r: Rollup, partial: Bool) {
         self.partial = partial
         trips = r.trips
         measuredTrips = r.measuredTrips

@@ -11,6 +11,7 @@ import (
 
 type analysisService struct {
 	engine    *consumptionEngine
+	library   *reportLibrary
 	reanalyze bool
 	read      func(context.Context, string, string, int64, string) (reportEvidence, error)
 	write     func(context.Context, reportEvidence) (adviceResult, error)

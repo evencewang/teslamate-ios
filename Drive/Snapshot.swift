@@ -26,6 +26,7 @@ struct Snapshot: Codable, Equatable, Sendable {
     var hasAnalysis: Bool?
     var canReanalyze: Bool?
     var hasReports: Bool?
+    var hasSavedReports: Bool?
     var hasCurrentDrive: Bool?
     var currentDrive: CurrentDrive?
     var controlsCarID: Int?
@@ -60,6 +61,7 @@ struct Snapshot: Codable, Equatable, Sendable {
         result.hasAnalysis = nil
         result.canReanalyze = nil
         result.hasReports = nil
+        result.hasSavedReports = nil
         result.hasCurrentDrive = nil
         result.currentDrive = nil
         result.controlsCarID = nil
@@ -83,7 +85,7 @@ struct Snapshot: Codable, Equatable, Sendable {
               snapshot.odometer?.valid != false, snapshot.editCosts == nil,
               snapshot.currentDrive == nil, snapshot.hasCurrentDrive == nil,
               snapshot.hasArchive == nil, snapshot.hasAdvice == nil, snapshot.hasAnalysis == nil,
-              snapshot.canReanalyze == nil, snapshot.hasReports == nil, snapshot.archiveScope == nil,
+              snapshot.canReanalyze == nil, snapshot.hasReports == nil, snapshot.hasSavedReports == nil, snapshot.archiveScope == nil,
               (1...Int(Int32.max)).contains(snapshot.controlsCarID ?? 1),
               let zone = snapshot.zone, TimeZone(identifier: zone) != nil,
               ["km", "mi"].contains(snapshot.unit),

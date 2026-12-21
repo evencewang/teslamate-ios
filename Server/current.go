@@ -21,17 +21,21 @@ type progressReader struct {
 	read  readSnapshot
 }
 
+func carScope(car int64) string {
+	// Match archive_scope's sha256(int8send(id::bigint)) independently of the client.
+	var id [8]byte
+	binary.BigEndian.PutUint64(id[:], uint64(car))
+	sum := sha256.Sum256(id[:])
+	return hex.EncodeToString(sum[:])
+}
+
 func configuredProgress(db *sql.DB) *progressReader {
 	raw := os.Getenv("DRIVE_PROGRESS_CAR_ID")
 	car, err := strconv.ParseInt(raw, 10, 32)
 	if err != nil || car <= 0 || strconv.FormatInt(car, 10) != raw {
 		return nil
 	}
-	// Match archive_scope's sha256(int8send(id::bigint)) independently of the client.
-	var id [8]byte
-	binary.BigEndian.PutUint64(id[:], uint64(car))
-	sum := sha256.Sum256(id[:])
-	scope := hex.EncodeToString(sum[:])
+	scope := carScope(car)
 	return &progressReader{scope: scope, read: func(ctx context.Context) ([]byte, error) {
 		var data []byte
 		err := db.QueryRowContext(ctx, `SELECT current_drive FROM atrium_mobile.snapshot

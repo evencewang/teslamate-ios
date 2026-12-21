@@ -44,6 +44,7 @@ struct ReportLink: Hashable, Identifiable {
     let id = UUID()
     let period: ReportPeriod
     let asOf: Date
+    var saved = false
 }
 
 final class ReportAlerts: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {

@@ -200,6 +200,7 @@ struct Reader: Sendable {
                 result.hasArchive = true
                 if http.value(forHTTPHeaderField: "X-Drive-Progress") == "1" { result.hasCurrentDrive = true }
                 if http.value(forHTTPHeaderField: "X-Drive-Consumption") == "1" { result.hasReports = true }
+                if http.value(forHTTPHeaderField: "X-Drive-Saved") == "1" { result.hasSavedReports = true }
                 if http.value(forHTTPHeaderField: "X-Drive-Advice") == "1" {
                     result.hasAdvice = true
                     if http.value(forHTTPHeaderField: "X-Drive-Analysis") == "1" {

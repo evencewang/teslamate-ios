@@ -246,7 +246,7 @@ import XCTest
         XCTAssertFalse(app.staticTexts["report-takeaway"].exists)
         app.buttons["Previous report"].tap()
         XCTAssertNotEqual(dates.label, weekly)
-        XCTAssertFalse(app.buttons["report-analyze"].exists)
+        XCTAssertEqual(app.buttons["report-analyze"].label, "Preview analysis")
         app.buttons["Next report"].tap()
         XCTAssertEqual(dates.label, weekly)
         app.buttons["Monthly"].tap()
@@ -315,6 +315,55 @@ import XCTest
         XCTAssertEqual(analyze.label, "View analysis")
     }
 
+    func testSavedReportLibraryAndRegeneration() throws {
+        launch("trips")
+        app.tabBars.buttons["Trends"].tap()
+        let library = app.buttons["saved-reports"]
+        XCTAssertTrue(library.waitForExistence(timeout: 5))
+        library.tap()
+        let nav = app.navigationBars["Saved reports"]
+        XCTAssertTrue(app.staticTexts["No saved reports"].waitForExistence(timeout: 5))
+        nav.buttons["Done"].tap()
+        app.buttons["consumption-reports"].tap()
+        app.buttons["Previous report"].tap()
+        let period = app.staticTexts["report-dates"].label
+        app.buttons["report-analyze"].tap()
+        let title = app.staticTexts["report-takeaway"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        let text = title.label
+        app.navigationBars["Report analysis"].buttons.firstMatch.tap()
+        app.navigationBars["Consumption reports"].buttons["Done"].tap()
+        library.tap()
+        let rows = app.buttons.matching(identifier: "saved-report-row")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertTrue(rows.firstMatch.label.contains(period))
+        try app.performAccessibilityAudit(for: [.textClipped, .hitRegion, .sufficientElementDescription, .trait])
+        rows.firstMatch.tap()
+        let summary = app.staticTexts["saved-summary"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 5))
+        XCTAssertEqual(summary.label, text)
+        try app.performAccessibilityAudit(for: [.textClipped, .hitRegion, .sufficientElementDescription, .trait])
+        let regenerate = app.buttons["reanalyze"]
+        for _ in 0..<3 where !regenerate.isHittable { app.swipeUp() }
+        regenerate.tap()
+        app.alerts.firstMatch.buttons["Cancel"].tap()
+        XCTAssertFalse(app.staticTexts["saved-success"].exists)
+        regenerate.tap()
+        app.alerts.firstMatch.buttons["Regenerate"].tap()
+        XCTAssertTrue(app.staticTexts["saved-success"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["report-charging-note"].exists)
+        XCTAssertTrue(app.staticTexts["report-focus-note"].exists)
+        app.navigationBars["Saved report"].buttons.firstMatch.tap()
+        XCTAssertTrue(nav.waitForExistence(timeout: 5))
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertTrue(rows.element(boundBy: 1).label.contains("Earlier version"))
+        rows.element(boundBy: 1).tap()
+        XCTAssertTrue(summary.waitForExistence(timeout: 5))
+        XCTAssertEqual(summary.label, text)
+        XCTAssertFalse(app.staticTexts["saved-success"].exists)
+    }
+
     func testAnalysisAfterSavingAMissingCost() throws {
         launch("report-edit")
         app.tabBars.buttons["Trends"].tap()
@@ -357,6 +406,18 @@ import XCTest
         app.navigationBars["Report analysis"].buttons.firstMatch.tap()
         XCTAssertEqual(app.staticTexts["report-dates"].label, dates)
         XCTAssertEqual(analyze.label, "View analysis")
+        app.navigationBars["Consumption reports"].buttons["Done"].tap()
+        app.buttons["saved-reports"].tap()
+        let versions = app.buttons.matching(identifier: "saved-report-row")
+        XCTAssertTrue(versions.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(versions.count, 2)
+        versions.firstMatch.tap()
+        XCTAssertTrue(coverage.waitForExistence(timeout: 5))
+        XCTAssertEqual(coverage.label, updated)
+        app.navigationBars["Saved report"].buttons.firstMatch.tap()
+        versions.element(boundBy: 1).tap()
+        XCTAssertTrue(coverage.waitForExistence(timeout: 5))
+        XCTAssertEqual(coverage.label, original)
     }
 
     func testAnalysisErrorRetriesAtLargeTextSize() {

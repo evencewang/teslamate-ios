@@ -74,6 +74,15 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 		identity := appIdentity(token)
 		canEdit := editor != nil && identity != "" && identity == editor.emailDigest
 		canRead := archive != nil && identity != "" && archive.emailDigest == identity
+		if len(r.Header.Values("X-Drive-Saved")) != 0 {
+			if !canRead || archive.library == nil || len(r.Header.Values("Cf-Access-Jwt-Assertion")) != 1 ||
+				len(r.Header.Values("Origin")) != 0 || len(r.Header.Values("Sec-Fetch-Site")) != 0 {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			archive.library.serve(w, r.WithContext(ctx))
+			return
+		}
 		if len(r.Header.Values("X-Drive-Progress")) != 0 {
 			if !canRead || archive.progress == nil || len(r.Header.Values("Cf-Access-Jwt-Assertion")) != 1 {
 				w.WriteHeader(http.StatusForbidden)
@@ -100,7 +109,8 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 				archive.engine.serve(w, r.WithContext(ctx))
 				return
 			}
-			if !report || modes[0] != "1" || len(analysis) != 1 || len(starts) != 0 {
+			if !report || (modes[0] != "1" && !(modes[0] == "saved" && archive.library != nil)) ||
+				len(analysis) != 1 || len(starts) != 0 {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -114,7 +124,7 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 			return
 		}
 		if report {
-			if !canRead || len(r.Header.Values("Origin")) > 0 || len(r.Header.Values("Sec-Fetch-Site")) > 0 {
+			if !canRead || len(r.Header.Values("Cf-Access-Jwt-Assertion")) != 1 || len(r.Header.Values("Origin")) > 0 || len(r.Header.Values("Sec-Fetch-Site")) > 0 {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
@@ -162,6 +172,9 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 		if canRead {
 			w.Header().Set("X-Drive-Archive", "1")
 			w.Header().Set("X-Drive-Scope", scope)
+			if archive.library != nil && archive.library.scope == scope {
+				w.Header().Set("X-Drive-Saved", "1")
+			}
 			if archive.progress != nil && archive.progress.scope == scope {
 				w.Header().Set("X-Drive-Progress", "1")
 			}

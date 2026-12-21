@@ -135,7 +135,7 @@ final class ReportTests: XCTestCase {
         let data = try encoder.encode(snapshot)
         for scope in ["bad", String(repeating: "b", count: 64)] {
             let headers = ["Content-Type": "application/json", "X-Drive-Archive": "1",
-                           "X-Drive-Consumption": "1", "X-Drive-Scope": scope]
+                           "X-Drive-Consumption": "1", "X-Drive-Saved": "1", "X-Drive-Scope": scope]
             let response = try XCTUnwrap(HTTPURLResponse(url: reader.url, statusCode: 200, httpVersion: nil, headerFields: headers))
             let bytes = AsyncStream<UInt8> { stream in
                 for byte in data { stream.yield(byte) }
@@ -143,12 +143,17 @@ final class ReportTests: XCTestCase {
             }
             let reading = try await reader.decode(bytes, response: response)
             XCTAssertEqual(reading.hasReports, scope == "bad" ? nil : true)
+            XCTAssertEqual(reading.hasSavedReports, scope == "bad" ? nil : true)
             XCTAssertNil(reading.hasAdvice)
             XCTAssertNil(reading.hasAnalysis)
             XCTAssertNil(reading.canReanalyze)
             XCTAssertNil(reading.summary.hasReports)
+            XCTAssertNil(reading.summary.hasSavedReports)
         }
         snapshot.hasReports = true
+        XCTAssertThrowsError(try Snapshot.decode(encoder.encode(snapshot)))
+        snapshot.hasReports = nil
+        snapshot.hasSavedReports = true
         XCTAssertThrowsError(try Snapshot.decode(encoder.encode(snapshot)))
     }
 
@@ -179,6 +184,12 @@ final class ReportTests: XCTestCase {
         XCTAssertNil(structured.value(forHTTPHeaderField: "X-Drive-Start"))
         XCTAssertNil(structured.value(forHTTPHeaderField: "X-Drive-Reanalyze"))
         XCTAssertNil(structured.httpBody)
+        let saved = try reader.reportRequest(.month, token: "sample", scope: scope, start: 123,
+                                             revision: version, reanalyze: true, structured: true, save: true)
+        XCTAssertEqual(saved.value(forHTTPHeaderField: "X-Drive-Consumption"), "saved")
+        XCTAssertEqual(saved.value(forHTTPHeaderField: "X-Drive-Reanalyze"), "1")
+        XCTAssertThrowsError(try reader.reportRequest(.month, token: "sample", scope: scope, start: 123,
+                                                      revision: version, save: true))
         XCTAssertThrowsError(try reader.reportRequest(.month, token: "sample", scope: scope, structured: true))
         let again = try reader.reportRequest(.month, token: "sample", scope: scope, start: 123, revision: version, reanalyze: true)
         XCTAssertEqual(again.value(forHTTPHeaderField: "X-Drive-Reanalyze"), "1")

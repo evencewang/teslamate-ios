@@ -18,6 +18,7 @@ type archiveReader struct {
 	progress    *progressReader
 	advice      http.HandlerFunc
 	engine      *consumptionEngine
+	library     *reportLibrary
 	analysis    bool
 	reanalyze   bool
 }
@@ -31,7 +32,14 @@ func configuredArchive(db *sql.DB) *archiveReader {
 	a.reanalyze = a.analysis && os.Getenv("DRIVE_ANALYSIS_REFRESH") == "1"
 	a.engine = configuredEngine(db)
 	a.progress = configuredProgress(db)
-	a.advice = configuredAdvice(db, a.analysis, a.reanalyze, a.engine)
+	if os.Getenv("DRIVE_SAVED_REPORTS") == "1" {
+		a.library = configuredLibrary(db, owner)
+		// Never silently fall back to unsaved generation on a broken opt-in.
+		if a.library == nil || a.engine == nil {
+			a.analysis, a.reanalyze = false, false
+		}
+	}
+	a.advice = configuredAdvice(db, a.analysis, a.reanalyze, a.engine, a.library)
 	a.snapshot = func(ctx context.Context) ([]byte, string, error) {
 		var payload []byte
 		var scope string

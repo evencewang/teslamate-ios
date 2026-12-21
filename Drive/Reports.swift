@@ -33,13 +33,19 @@ struct ConsumptionReport {
     }
 
     var tasks: [ReportTask] {
+        ReportValues(current, partial: partial).tasks
+    }
+}
+
+extension ReportValues {
+    var tasks: [ReportTask] {
         var items = [ReportTask]()
-        if current.priced < current.charges { items.append(.prices) }
-        if current.measuredTrips < current.trips { items.append(.distance) }
-        if current.consumptionTrips < current.measuredTrips { items.append(.coverage) }
-        if current.consumptionTrips > 1 { items.append(.usage) }
-        if current.efficiencyCharges > 1 { items.append(.charging) }
-        if current.rangeCharges > 1 { items.append(.range) }
+        if pricedCharges < charges { items.append(.prices) }
+        if measuredTrips < trips { items.append(.distance) }
+        if energyTrips < measuredTrips { items.append(.coverage) }
+        if energyTrips > 1 { items.append(.usage) }
+        if pairedCharges > 1 { items.append(.charging) }
+        if rangeCharges > 1 { items.append(.range) }
         return items
     }
 }
@@ -81,6 +87,7 @@ struct ReportResult: Decodable, Equatable, Sendable {
     var charging: String?
     var focus: String?
     var report: EngineReport?
+    var savedID: String?
 
     static func decode(_ data: Data, for report: ConsumptionReport, written: Bool, snapshot: Snapshot? = nil) throws -> Self {
         guard let result = try? JSONDecoder().decode(Self.self, from: data),
@@ -89,20 +96,26 @@ struct ReportResult: Decodable, Equatable, Sendable {
         guard result.start == report.start,
               result.tasks.allSatisfy(report.tasks.contains) else { throw ReportFailure.changed }
         if written {
-            guard let summary = result.summary, let detail = result.detail,
-                  valid(summary, limit: 256), valid(detail, limit: 512), summary.lowercased() != detail.lowercased()
-            else { throw ReportFailure.invalid }
+            try result.validateText(structured: snapshot?.hasReports == true)
         } else if result.summary != nil || result.detail != nil { throw ReportFailure.invalid }
         if written, let snapshot, snapshot.hasReports == true {
-            guard let charging = result.charging, let focus = result.focus,
-                  valid(charging, limit: 384), valid(focus, limit: 384),
-                  Set([result.summary, result.detail, charging, focus].compactMap { $0?.lowercased() }).count == 4,
-                  let figures = result.report else { throw ReportFailure.invalid }
+            guard let figures = result.report else { throw ReportFailure.invalid }
             guard figures.matches(report, snapshot: snapshot) else { throw ReportFailure.changed }
         } else if result.report != nil || result.charging != nil || result.focus != nil {
             throw ReportFailure.invalid
         }
         return result
+    }
+
+    func validateText(structured: Bool) throws {
+        guard let summary, let detail,
+              Self.valid(summary, limit: 256), Self.valid(detail, limit: 512),
+              summary.lowercased() != detail.lowercased() else { throw ReportFailure.invalid }
+        if structured {
+            guard let charging, let focus, Self.valid(charging, limit: 384), Self.valid(focus, limit: 384),
+                  Set([summary, detail, charging, focus].map { $0.lowercased() }).count == 4
+            else { throw ReportFailure.invalid }
+        } else if charging != nil || focus != nil { throw ReportFailure.invalid }
     }
 
     private static func valid(_ text: String, limit: Int) -> Bool {
@@ -149,7 +162,7 @@ extension ConsumptionReport {
 }
 
 enum ReportFailure: Error, Equatable {
-    case invalid, offline, unavailable, changed, history, limited(Int)
+    case invalid, offline, unavailable, changed, history, storage, limited(Int)
 
     var message: String {
         switch self {
@@ -158,6 +171,7 @@ enum ReportFailure: Error, Equatable {
         case .unavailable: "Bedrock couldn’t finish the request. You can still use the report and local checks."
         case .changed: "The readings changed. Refresh this report to analyze the latest figures."
         case .history: "Couldn’t refresh this report. Check your connection and try again. No analysis was requested."
+        case .storage: "Couldn’t confirm that the new version was saved. Check Saved reports before trying again. Earlier versions are unchanged."
         case .limited(let seconds):
             "To limit charges, try again in about \(Duration.seconds(seconds).formatted(.units(allowed: [.minutes, .seconds], width: .wide)))."
         }
@@ -165,7 +179,7 @@ enum ReportFailure: Error, Equatable {
 }
 
 extension Reader {
-    private func scopedRequest(token: String?, scope: String, revision: String?) throws -> URLRequest {
+    func scopedRequest(token: String?, scope: String, revision: String?) throws -> URLRequest {
         guard source == .history, let token else { throw ReadFailure.signIn }
         guard scope.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw ReadFailure.unsupported }
         var request = try request(token: token)
@@ -197,15 +211,17 @@ extension Reader {
 
     func reportRequest(_ period: ReportPeriod, token: String?, scope: String,
                        start: Int64? = nil, revision: String? = nil, reanalyze: Bool = false,
-                       structured: Bool = false) throws -> URLRequest {
+                       structured: Bool = false, save: Bool = false) throws -> URLRequest {
         var request = try scopedRequest(token: token, scope: scope, revision: revision)
         request.httpMethod = "POST"
         request.timeoutInterval = 23
         request.setValue(period.rawValue, forHTTPHeaderField: "X-Drive-Report")
-        guard (start == nil) == (revision == nil), (!reanalyze && !structured) || start != nil else { throw ReadFailure.unsupported }
+        guard (start == nil) == (revision == nil), !save || structured,
+              (!reanalyze && !structured) || start != nil else { throw ReadFailure.unsupported }
         if let start {
             guard start > 0 else { throw ReadFailure.unsupported }
-            if structured { request.setValue("1", forHTTPHeaderField: "X-Drive-Consumption") }
+            // A pre-library reader must reject a paid request that promises a saved version.
+            if structured { request.setValue(save ? "saved" : "1", forHTTPHeaderField: "X-Drive-Consumption") }
             request.setValue(String(start), forHTTPHeaderField: "X-Drive-Analysis")
             if reanalyze { request.setValue("1", forHTTPHeaderField: "X-Drive-Reanalyze") }
         }
@@ -217,17 +233,23 @@ extension Reader {
         let structured = written && snapshot.hasReports == true
         let request = try reportRequest(report.period, token: token, scope: scope,
                                         start: written ? report.start : nil, revision: written ? revision : nil,
-                                        reanalyze: reanalyze, structured: structured)
+                                        reanalyze: reanalyze, structured: structured,
+                                        save: written && snapshot.hasSavedReports == true)
         return try await perform(request) { bytes, response in
             if let http = response as? HTTPURLResponse, http.url == url {
                 if http.statusCode == 409 { throw ReportFailure.changed }
+                if http.statusCode == 507 { throw ReportFailure.storage }
                 if http.statusCode == 429 || (http.statusCode == 503 && http.value(forHTTPHeaderField: "Retry-After") != nil) {
                     let seconds = Int(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 3600
                     throw ReportFailure.limited(max(1, min(3600, seconds)))
                 }
             }
             let body = try await read(bytes, response: response, expected: url, type: "application/json", limit: structured ? 16_384 : 2048)
-            return try ReportResult.decode(body, for: report, written: written, snapshot: snapshot)
+            var result = try ReportResult.decode(body, for: report, written: written, snapshot: snapshot)
+            if structured, snapshot.hasSavedReports == true {
+                result.savedID = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Drive-Saved")
+            }
+            return result
         }
     }
 }
@@ -349,6 +371,7 @@ struct Reports: View {
         .onChange(of: store.reading?.hasAnalysis) { invalidate() }
         .onChange(of: store.reading?.hasAdvice) { invalidate() }
         .onChange(of: store.reading?.canReanalyze) { invalidate() }
+        .onChange(of: store.reading?.hasSavedReports) { invalidate() }
     }
 
     private func sessions(_ name: String, _ selection: HistoryPeriod, charging: Bool = false,
@@ -429,17 +452,10 @@ struct Reports: View {
 
     @ViewBuilder private func sections(_ report: ConsumptionReport, engine: EngineReport?, answer: ReportResult? = nil) -> some View {
         let source = store.isDemo ? "Demo data" : engine != nil ? "TeslaMate MCP" : "Local history"
-        ReportSections(snapshot: snapshot, report: report, figures: engine?.evidence ?? ReportFigures(local: report),
+        ReportSections(snapshot: snapshot, period: report.period, report: report, figures: engine?.evidence ?? ReportFigures(local: report),
                        source: source, detail: answer != nil, chargingNote: answer?.charging)
-        if let engine, engine.aboveInput > 0 {
-            Text("Efficiency excludes \(engine.aboveInput) charges where energy added exceeded grid input.")
-                .font(.footnote).foregroundStyle(Color.detailText)
-        }
-        if let engine, engine.invalidCosts > 0 {
-            Text("Known cost excludes \(engine.invalidCosts) invalid prices.")
-                .font(.footnote).foregroundStyle(Color.detailText)
-        }
-        ReportSpotlight(snapshot: snapshot, report: report, highlights: engine?.highlights, commentary: answer?.focus)
+        if let engine { ReportExclusions(engine: engine) }
+        ReportSpotlight(snapshot: snapshot, period: report.period, report: report, highlights: engine?.highlights, commentary: answer?.focus)
     }
 
     private var written: Bool { store.isDemo || (snapshot.hasAnalysis == true && store.reading?.hasAnalysis == true) }
@@ -454,7 +470,7 @@ struct Reports: View {
     @ViewBuilder private func analysisButton(_ report: ConsumptionReport) -> some View {
         let authorized = snapshot.hasAdvice == true && store.reading?.hasAdvice == true
         if (store.isDemo || authorized), written || !report.tasks.isEmpty,
-           report.span == report.period.interval(in: snapshot.historyCalendar, asOf: .now) {
+           store.isDemo || snapshot.canAnalyze(report.period, span: report.span) {
             let ready = result(report) != nil
             let title = ready ? (written ? "View analysis" : "View priorities")
                 : store.isDemo ? "Preview analysis" : written ? "Analyze with Bedrock" : "Prioritize checks"
@@ -478,6 +494,7 @@ struct Reports: View {
                 .accessibilityIdentifier("report-analyze")
                 if !ready && !waiting {
                     Text(store.isDemo ? "Sample explanation · No network request"
+                         : written && usesEngine && snapshot.hasSavedReports == true ? "Shares anonymous totals and statistics with Bedrock Global. Your server saves the text and figures privately. Charges may apply."
                          : written && usesEngine ? "Shares anonymous period totals and relevant driving, charging or battery statistics with Bedrock Global. No locations or IDs. Charges may apply."
                          : written ? "Sends distance, energy, charging, cost and coverage totals for this and the previous period to Bedrock Global. No locations or identifiers. Charges may apply."
                          : "Sends seven counts to Bedrock to rank checks. No written analysis. Charges may apply.")
@@ -505,6 +522,10 @@ struct Reports: View {
                             Text(verbatim: detail).accessibilityIdentifier("report-explanation")
                         }
                     }
+                    if answer.savedID != nil {
+                        Label("Saved in Trends → Saved reports", systemImage: "checkmark.circle")
+                            .font(.footnote).foregroundStyle(Color.detailText)
+                    }
                     sections(report, engine: answer.report ?? verifiedReport(report), answer: answer)
                     if !answer.tasks.isEmpty {
                         Divider()
@@ -522,12 +543,7 @@ struct Reports: View {
                          : "Bedrock selected these checks. Your iPhone calculated the figures and explanations.")
                         .font(.footnote).foregroundStyle(Color.detailText)
                     if written && !store.isDemo && store.reading?.canReanalyze == true {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Button("Analyze again") { run(report, reanalyze: true) }
-                                .frame(minHeight: 44).accessibilityIdentifier("reanalyze")
-                            Text("Requests a new Bedrock analysis even if the figures are unchanged. Charges may apply.")
-                                .font(.footnote).foregroundStyle(Color.detailText)
-                        }
+                        RegenerateButton(savesVersions: answer.savedID != nil) { run(report, reanalyze: true) }
                     }
                 } else if let failure {
                     Text(written ? "Analysis unavailable" : "Priorities unavailable")
@@ -571,6 +587,7 @@ struct Reports: View {
         let session = store.sessionID
         let revision = store.archive?.version
         let wantsText = written
+        let previous = reanalyze ? result(report)?.savedID : nil
         readID = UUID()
         if usesEngine && remote == nil { readFailed = true }
         request = Task {
@@ -593,57 +610,29 @@ struct Reports: View {
                     return
                 }
                 #endif
-                store.remember(report.preview, for: report.period)
+                let sample = SavedReport(sample: report, zone: snapshot.timeZone)
+                store.sampleReports.insert(sample, at: 0)
+                store.remember(sample.answer, for: report.period)
                 return
             }
-            guard let connection = store.connection, let token = connection.validToken,
-                  let scope = snapshot.archiveScope, !store.busy, !store.loadingHistory
-            else { failure = .changed; return }
-            @MainActor func current() -> Bool {
-                store.sessionID == session && store.connection?.validToken == token &&
-                store.reading?.archiveScope == scope && store.archive?.scope == scope &&
-                store.reading?.hasAdvice == true && written == wantsText &&
-                (!reanalyze || store.reading?.canReanalyze == true) &&
-                !store.busy && !store.loadingHistory &&
-                report.span == report.period.interval(in: snapshot.historyCalendar, asOf: .now)
-            }
-            guard current() else { failure = .changed; return }
-            // Read the latest page first. Unchanged archives reuse their complete local copy.
-            let loaded = await store.loadHistory(force: true)
-            guard !Task.isCancelled, store.sessionID == session else { return }
-            guard loaded else { failure = .history; return }
-            guard current(), let archive = store.archive, let latest = store.history,
-                  let verified = archive.version, archive.checked == store.checkedAt,
-                  archive.checked >= report.span.upperBound
-            else { failure = .changed; return }
-            let fresh = ConsumptionReport(latest, period: report.period, asOf: anchor, prior: prior, through: archive.checked)
-            guard fresh.span == report.span, fresh.current.trips + fresh.current.charges > 0,
-                  wantsText || !fresh.tasks.isEmpty else { failure = .changed; return }
             do {
-                let reader = try Reader(address: connection.host, source: connection.source)
-                let value = try await reader.suggestions(fresh, snapshot: latest, token: token, scope: scope, written: wantsText,
-                                                         revision: verified, reanalyze: reanalyze)
+                let value = try await store.analyze(period: report.period, span: report.span,
+                                                    snapshot: snapshot, reanalyze: reanalyze, after: previous)
                 guard !Task.isCancelled, store.sessionID == session else { return }
-                guard current(), store.archive?.version == verified, store.archive?.checked == store.checkedAt
-                else { failure = .changed; return }
                 if let engine = value.report {
                     remote = engine
-                    remoteVersion = verified
+                    remoteVersion = store.archive?.version
                     readFailed = false
                 }
-                store.remember(value, for: report.period)
             } catch {
                 guard !Task.isCancelled, store.sessionID == session else { return }
-                if case ReadFailure.signIn = error { store.rejectedSession(token) }
-                if case ReportFailure.changed = error { store.remember(nil, for: report.period) }
-                if case ReadFailure.offline = error { failure = .offline }
-                else { failure = (error as? ReportFailure) ?? .unavailable }
+                failure = (error as? ReportFailure) ?? .unavailable
             }
         }
     }
 }
 
-private extension ConsumptionReport {
+extension ConsumptionReport {
     var preview: ReportResult {
         let overview: String
         let detail: String
@@ -674,5 +663,20 @@ private extension ConsumptionReport {
         }
         return ReportResult(start: start, summary: overview, detail: detail, tasks: Array(tasks.prefix(2)),
                             charging: charging, focus: focus)
+    }
+}
+
+struct ReportExclusions: View {
+    let engine: EngineReport
+
+    var body: some View {
+        if engine.aboveInput > 0 {
+            Text("Efficiency excludes \(engine.aboveInput) charges where energy added exceeded grid input.")
+                .font(.footnote).foregroundStyle(Color.detailText)
+        }
+        if engine.invalidCosts > 0 {
+            Text("Known cost excludes \(engine.invalidCosts) invalid prices.")
+                .font(.footnote).foregroundStyle(Color.detailText)
+        }
     }
 }

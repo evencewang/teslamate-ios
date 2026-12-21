@@ -1,0 +1,11 @@
+# Optional, owner-only version history for MCP reports. Pre-create with mode 0700, UID 65532.
+services:
+  drive:
+    environment:
+      DRIVE_SAVED_REPORTS: "1"
+    volumes:
+      - type: bind
+        source: ./report-library
+        target: /var/lib/drive/reports
+        bind:
+          create_host_path: false
