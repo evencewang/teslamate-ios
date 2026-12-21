@@ -72,8 +72,9 @@ var regionName = regexp.MustCompile("^[a-z]{2}-[a-z]+-[0-9]$")
 var modelName = regexp.MustCompile("^[a-z0-9][a-z0-9.:-]{1,126}$")
 
 type bedrock struct {
-	client   *http.Client
-	url, key string
+	client       *http.Client
+	url, key     string
+	betweenTools bool
 }
 
 func newBedrock(region, model, key string) *bedrock {
@@ -87,8 +88,9 @@ func newBedrock(region, model, key string) *bedrock {
 			Transport:     &http.Transport{DisableKeepAlives: true},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		url: "https://bedrock-runtime." + region + ".amazonaws.com/model/" + model + "/converse",
-		key: key,
+		url:          "https://bedrock-runtime." + region + ".amazonaws.com/model/" + model + "/converse",
+		key:          key,
+		betweenTools: model == "anthropic.claude-sonnet-5-5" || strings.HasSuffix(model, ".anthropic.claude-sonnet-5-5"),
 	}
 }
 
@@ -109,14 +111,19 @@ func (b *bedrock) recommend(ctx context.Context, counts reportCounts) ([]string,
 		"usage: compare driving consumption, charging: compare grid to battery, range: review projected full range. " +
 		"Prioritize material data gaps. Use only these aggregate counts. Return tasks as an array of one or two unique eligible IDs only. " +
 		string(input)
-	body, _ := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"messages":        []any{map[string]any{"role": "user", "content": []any{map[string]string{"text": prompt}}}},
 		"inferenceConfig": map[string]int{"maxTokens": 96},
 		"outputConfig": map[string]any{"textFormat": map[string]any{
 			"type":      "json_schema",
 			"structure": map[string]any{"jsonSchema": map[string]string{"name": "report_checks", "schema": choiceSchema}},
 		}},
-	})
+	}
+	// Sonnet 5.5 defaults to adaptive thinking. Keep this tool-free reply within its JSON budget.
+	if b.betweenTools {
+		payload["additionalModelRequestFields"] = map[string]any{"thinking": map[string]string{"type": "between_tools"}}
+	}
+	body, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.url, bytes.NewReader(body))
 	if err != nil {
 		return nil, unavailable

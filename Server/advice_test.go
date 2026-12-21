@@ -87,6 +87,34 @@ func TestAdviceTrustBoundary(t *testing.T) {
 	}
 }
 
+func TestReportThinkingUsesOnlySupportedModels(t *testing.T) {
+	for _, model := range []string{"global.anthropic.claude-sonnet-5-5", "ca.anthropic.claude-sonnet-5-5", "anthropic.claude-sonnet-5-5", "us.anthropic.claude-sonnet-4-6", "example.model-1:0"} {
+		b := newBedrock("ca-central-1", model, "ABSK"+strings.Repeat("t", 25))
+		b.client.Transport = adviceRoundTrip(func(r *http.Request) (*http.Response, error) {
+			var req struct {
+				AdditionalModelRequestFields map[string]map[string]string
+				InferenceConfig              struct{ MaxTokens int }
+			}
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req.InferenceConfig.MaxTokens != 96 {
+				t.Fatal("request budget")
+			}
+			fields := req.AdditionalModelRequestFields
+			if strings.Contains(model, "sonnet-5-5") {
+				if len(fields) != 1 || fields["thinking"]["type"] != "between_tools" {
+					t.Fatal("missing Sonnet 5.5 setting")
+				}
+			} else if fields != nil {
+				t.Fatal("unexpected provider setting")
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"stopReason":"end_turn","output":{"message":{"content":[{"text":"{\"tasks\":[\"prices\"]}"}]}}}`))}, nil
+		})
+		ids, err := b.recommend(context.Background(), reportCounts{Charges: 2})
+		if err != nil || len(ids) != 1 || ids[0] != "prices" {
+			t.Fatal("missing validated result")
+		}
+	}
+}
+
 func TestReportRateLimits(t *testing.T) {
 	calls := 0
 	charges := 2
