@@ -89,6 +89,34 @@ func (s *controls) ownerID(ctx context.Context, assertion string) string {
 	return token.Subject
 }
 
+// Decode exact field names once. A later duplicate must never change the
+// meaning of an operation and "status" accepts no command fields.
+func (cmd *request) decode(body io.Reader) bool {
+	d := json.NewDecoder(body)
+	if begin, err := d.Token(); err != nil || begin != json.Delim('{') {
+		return false
+	}
+	fields := map[string]any{
+		"op": &cmd.Operation, "car": &cmd.Car, "purpose": &cmd.Purpose, "action": &cmd.Action, "value": &cmd.Value,
+		"signature": &cmd.Signature, "nonce": &cmd.Nonce, "state": &cmd.State, "code": &cmd.Code,
+	}
+	count := 0
+	for d.More() {
+		token, err := d.Token()
+		name, ok := token.(string)
+		var raw json.RawMessage
+		if err != nil || !ok || fields[name] == nil || d.Decode(&raw) != nil ||
+			string(raw) == "null" || json.Unmarshal(raw, fields[name]) != nil {
+			return false
+		}
+		delete(fields, name)
+		count++
+	}
+	end, err := d.Token()
+	return err == nil && end == json.Delim('}') && d.Decode(new(any)) == io.EOF &&
+		cmd.Operation != "" && (cmd.Operation != "status" || count == 2)
+}
+
 func (s *controls) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
@@ -102,8 +130,10 @@ func (s *controls) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(405)
 		return
 	}
-	if r.Header.Get("Content-Type") != "application/json" || r.Header.Get("X-Drive-Controls") != "1" ||
-		r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+	if len(r.Header.Values("Content-Type")) != 1 || r.Header.Get("Content-Type") != "application/json" ||
+		len(r.Header.Values("X-Drive-Controls")) != 1 || r.Header.Get("X-Drive-Controls") != "1" ||
+		len(r.Header.Values("Cf-Access-Jwt-Assertion")) != 1 ||
+		len(r.Header.Values("Origin")) != 0 || len(r.Header.Values("Sec-Fetch-Site")) != 0 {
 		w.WriteHeader(403)
 		return
 	}
@@ -115,9 +145,7 @@ func (s *controls) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var cmd request
-	body := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
-	body.DisallowUnknownFields()
-	if body.Decode(&cmd) != nil || body.Decode(new(any)) != io.EOF || cmd.Car != s.car || cmd.Car < 1 {
+	if !cmd.decode(http.MaxBytesReader(w, r.Body, 8192)) || cmd.Car != s.car || cmd.Car < 1 {
 		w.WriteHeader(400)
 		return
 	}

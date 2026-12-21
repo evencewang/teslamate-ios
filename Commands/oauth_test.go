@@ -252,6 +252,26 @@ func TestOAuthRefreshMustCommitBeforeUse(t *testing.T) {
 	}
 }
 
+func TestPendingDirectoryChangeAllowsOnlyOwnerRemoval(t *testing.T) {
+	a := testAuth(t, "")
+	a.link = fleetLink{Owner: a.owner(testSubject), Refresh: "test-refresh"}
+	a.token, a.expires = "test-access", time.Now().Add(time.Hour)
+	path := a.path
+	a.path = filepath.Join(filepath.Dir(path), "missing", "token.json")
+	if a.syncDirectory(a.link.Owner) == nil || !a.linked(testSubject) || a.token != "" || a.link.Refresh != "" {
+		t.Fatal("uncertain state must keep the owner and disable commands")
+	}
+	token, err := a.access(context.Background(), testSubject)
+	checkOAuthError(t, err, "signIn")
+	if token != "" || a.disconnect("another-owner") == nil {
+		t.Fatal("unexpected access")
+	}
+	a.path = path
+	if a.disconnect(testSubject) != nil || a.linked(testSubject) {
+		t.Fatal("owner could not retry removal")
+	}
+}
+
 func TestOAuthRejectsUnsafeResponsesAndDoesNotRetry(t *testing.T) {
 	for _, tc := range []struct {
 		status     int

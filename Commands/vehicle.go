@@ -222,10 +222,15 @@ func (c *signedConnector) execute(ctx context.Context, key protocol.ECDHPrivateK
 		return &commandError{code: "unavailable"}
 	}
 	car, err := vehicle.NewVehicle(c, key, nil)
-	if err != nil || car.Connect(ctx) != nil {
+	// In this SDK Connect only starts the local dispatcher. Let it finish so
+	// cancellation cannot leave a listener running without a matching Stop.
+	if err != nil || car.Connect(context.Background()) != nil {
 		return &commandError{code: "unavailable"}
 	}
 	defer car.Disconnect()
+	if ctx.Err() != nil {
+		return &commandError{code: "unavailable"}
+	}
 	err = car.StartSession(ctx, []protocol.Domain{c.domain})
 	if err == nil {
 		err = apply(car, ctx)
@@ -290,8 +295,17 @@ func (c *signedConnector) Send(ctx context.Context, buffer []byte) error {
 	body, err := io.ReadAll(io.LimitReader(res.Body, connector.MaxResponseLength+1))
 	var reply struct {
 		Response []byte `json:"response"`
+		Error    string `json:"error"`
 	}
-	if err != nil || len(body) > connector.MaxResponseLength || json.Unmarshal(body, &reply) != nil || len(reply.Response) == 0 {
+	var envelope universal.RoutableMessage
+	if err != nil || len(body) > connector.MaxResponseLength || json.Unmarshal(body, &reply) != nil ||
+		reply.Error != "" || len(reply.Response) == 0 || proto.Unmarshal(reply.Response, &envelope) != nil {
+		return failure
+	}
+	// v0.4.1 can return success for ERROR without a fault. Preserve the SDK's
+	// handling of specific faults, including an unpaired key.
+	if envelope.GetSignedMessageStatus().GetOperationStatus() == universal.OperationStatus_E_OPERATIONSTATUS_ERROR &&
+		protocol.GetError(&envelope) == nil {
 		return failure
 	}
 	select {

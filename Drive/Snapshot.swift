@@ -226,6 +226,15 @@ struct SessionKey: Hashable {
     let start: Date
 }
 
+extension Date {
+    func sessionEnd(seconds: Double?, minutes: Int) -> Date {
+        guard let seconds else { return addingTimeInterval(Double(minutes) * 60) }
+        // Preserve PostgreSQL microseconds so a fractional start cannot shift midnight into yesterday.
+        let micros = (timeIntervalSince1970 * 1_000_000).rounded() + (seconds * 1_000_000).rounded()
+        return Date(timeIntervalSince1970: micros / 1_000_000)
+    }
+}
+
 struct Trip: Codable, Equatable, Sendable {
     let start: Date
     let minutes: Int
@@ -268,7 +277,7 @@ struct Charge: Codable, Equatable, Sendable {
     var seconds: Double?
     var endRangeKm: Double?
     var key: SessionKey { SessionKey(id: id, start: start) }
-    var end: Date { start.addingTimeInterval(seconds ?? Double(minutes * 60)) }
+    var end: Date { start.sessionEnd(seconds: seconds, minutes: minutes) }
 
     var averageKW: Double? {
         guard let kWh, let seconds, seconds > 0 else { return nil }

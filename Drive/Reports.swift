@@ -162,7 +162,7 @@ extension ConsumptionReport {
 }
 
 enum ReportFailure: Error, Equatable {
-    case invalid, offline, unavailable, changed, history, storage, limited(Int)
+    case invalid, offline, unavailable, changed, history, storage, denied, limited(Int)
 
     var message: String {
         switch self {
@@ -172,6 +172,7 @@ enum ReportFailure: Error, Equatable {
         case .changed: "The readings changed. Refresh this report to analyze the latest figures."
         case .history: "Couldn’t refresh this report. Check your connection and try again. No analysis was requested."
         case .storage: "Couldn’t confirm that the new version was saved. Check Saved reports before trying again. Earlier versions are unchanged."
+        case .denied: "This report feature is unavailable. Check the connection in Trends."
         case .limited(let seconds):
             "To limit charges, try again in about \(Duration.seconds(seconds).formatted(.units(allowed: [.minutes, .seconds], width: .wide)))."
         }
@@ -179,6 +180,15 @@ enum ReportFailure: Error, Equatable {
 }
 
 extension Reader {
+    func reportBody<Body: AsyncSequence>(_ bytes: Body, response: URLResponse, limit: Int) async throws -> Data
+    where Body.Element == UInt8 {
+        if let http = response as? HTTPURLResponse, http.url == url {
+            if http.statusCode == 403 { throw ReportFailure.denied }
+            if http.statusCode == 409 { throw ReportFailure.changed }
+        }
+        return try await read(bytes, response: response, expected: url, type: "application/json", limit: limit)
+    }
+
     func scopedRequest(token: String?, scope: String, revision: String?) throws -> URLRequest {
         guard source == .history, let token else { throw ReadFailure.signIn }
         guard scope.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw ReadFailure.unsupported }
@@ -203,8 +213,7 @@ extension Reader {
                      revision: String) async throws -> EngineReport {
         let request = try consumptionRequest(report, token: token, scope: scope, revision: revision)
         return try await perform(request) { bytes, response in
-            if response.url == url, (response as? HTTPURLResponse)?.statusCode == 409 { throw ReportFailure.changed }
-            let body = try await read(bytes, response: response, expected: url, type: "application/json", limit: 16_384)
+            let body = try await reportBody(bytes, response: response, limit: 16_384)
             return try EngineReport.decode(body, for: report, snapshot: snapshot)
         }
     }
@@ -237,14 +246,13 @@ extension Reader {
                                         save: written && snapshot.hasSavedReports == true)
         return try await perform(request) { bytes, response in
             if let http = response as? HTTPURLResponse, http.url == url {
-                if http.statusCode == 409 { throw ReportFailure.changed }
                 if http.statusCode == 507 { throw ReportFailure.storage }
                 if http.statusCode == 429 || (http.statusCode == 503 && http.value(forHTTPHeaderField: "Retry-After") != nil) {
                     let seconds = Int(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 3600
                     throw ReportFailure.limited(max(1, min(3600, seconds)))
                 }
             }
-            let body = try await read(bytes, response: response, expected: url, type: "application/json", limit: structured ? 16_384 : 2048)
+            let body = try await reportBody(bytes, response: response, limit: structured ? 16_384 : 2048)
             var result = try ReportResult.decode(body, for: report, written: written, snapshot: snapshot)
             if structured, snapshot.hasSavedReports == true {
                 result.savedID = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Drive-Saved")
@@ -444,7 +452,8 @@ struct Reports: View {
             remoteVersion = version
         } catch {
             guard !Task.isCancelled, readID == id, store.sessionID == session else { return }
-            if case ReadFailure.signIn = error { store.rejectedSession(token) }
+            await store.handleReportFailure(error, token: token)
+            guard !Task.isCancelled, readID == id, store.sessionID == session else { return }
             if case ReportFailure.changed = error { store.remember(nil, for: period) }
             readFailed = true
         }

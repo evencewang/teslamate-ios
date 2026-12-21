@@ -118,6 +118,24 @@ final class ArchiveTests: XCTestCase {
         XCTAssertThrowsError(try file.load(key: key))
     }
 
+    @MainActor func testOfflineHistoryRetainsAutomaticTemperatureWithoutLiveReadings() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = HistoryFile(directory: folder)
+        let key = Archive.newKey()
+        var live = Snapshot.demo()
+        live.vehicle?.temperatureUnit = "F"
+        var copy = Archive.sample(live)
+        copy.temperatureUnit = live.vehicle?.temperatureUnit
+        try file.save(copy, key: key)
+        let history = try file.load(key: key).applying(to: live.summary)
+        XCTAssertEqual(history.temperature(1), quantity(33.8, unit: "°F"))
+        XCTAssertNil(history.vehicle?.outsideC)
+        XCTAssertNil(history.vehicle?.locked)
+        XCTAssertNil(history.summary.vehicle)
+        XCTAssertEqual(history.displaying(distance: "", temperature: "C", pressure: "").temperature(1), quantity(1, unit: "°C"))
+    }
+
     @MainActor func testOfflineIsOptInEncryptedAndClearedOnExpiry() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let file = HistoryFile(directory: folder)

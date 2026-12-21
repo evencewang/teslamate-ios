@@ -81,7 +81,7 @@ struct FleetReply: Decodable, Sendable {
 }
 
 enum FleetFailure: Error {
-    case access, unavailable, cancelled, unconfirmed, enrollment, response(String, Int)
+    case access, unavailable, cancelled, unconfirmed, connectionUnknown, enrollment, response(String, Int)
     case approvalInterrupted, approvalFailed, signInClosed, signInPresentation, signInDenied, invalidCallback
 }
 
@@ -225,6 +225,10 @@ final class FleetStore {
         host = store.connection?.host
         isDemo = store.isDemo
         linked = store.isDemo
+        if !isDemo, let pending = store.pendingControl, pending.host == host, pending.car == car {
+            unconfirmed = true
+            notice = Self.feedback("unconfirmed")
+        }
     }
 
     private func session() throws -> String {
@@ -240,7 +244,25 @@ final class FleetStore {
             guard let phoneID, await identifier() == phoneID else { throw FleetFailure.enrollment }
         }
         guard let host, try session() == token else { throw FleetFailure.access }
-        let reply = try await post(Reader(address: host, source: .history), req, token)
+        let reader = try Reader(address: host, source: .history)
+        if req.op == "command", let store {
+            // A new signed submission supersedes the previous wait, even if its response is lost.
+            awaiting = nil
+            sentAt = nil
+            store.pendingControl = (host, car)
+        }
+        let reply: FleetReply
+        do {
+            reply = try await post(reader, req, token)
+        } catch {
+            if case FleetFailure.access = error { throw error }
+            if req.op == "command" { throw FleetFailure.unconfirmed }
+            if req.op == "finish" || req.op == "disconnect" {
+                clearReadiness()
+                throw FleetFailure.connectionUnknown
+            }
+            throw error
+        }
         do {
             guard try session() == token else { throw FleetFailure.access }
             guard let name = reply.domain, try Reader(address: name, source: .history).host == name,
@@ -252,7 +274,13 @@ final class FleetStore {
             }
             throw error
         }
-        if let error = reply.error { throw FleetFailure.response(error, reply.retryAfter ?? 0) }
+        if let error = reply.error {
+            if (req.op == "finish" || req.op == "disconnect") && error == "unavailable" {
+                clearReadiness()
+                throw FleetFailure.connectionUnknown
+            }
+            throw FleetFailure.response(error, reply.retryAfter ?? 0)
+        }
         return reply
     }
 
@@ -315,6 +343,7 @@ final class FleetStore {
 
     func acknowledge() {
         guard unconfirmed else { return }
+        if store?.pendingControl?.car == car, store?.pendingControl?.host == host { store?.pendingControl = nil }
         unconfirmed = false
         notice = nil
     }
@@ -354,6 +383,8 @@ final class FleetStore {
         } catch FleetFailure.unconfirmed {
             unconfirmed = true
             notice = Self.feedback("unconfirmed")
+        } catch FleetFailure.connectionUnknown {
+            notice = "Couldn’t confirm the Tesla connection. Tap Check connection before trying again."
         } catch FleetFailure.response(let error, let delay) {
             if error == "asleep" {
                 priorPowerState = store?.reading?.status?.state
@@ -436,9 +467,9 @@ final class FleetStore {
     }
 
     func send(_ action: String, value: Int = 0) async {
-        guard linked, retryAt.map({ $0 <= .now }) ?? true else { return }
+        guard linked, !busy, !unconfirmed, retryAt.map({ $0 <= .now }) ?? true else { return }
         if action == "wake" {
-            guard offersWake, !busy, !unconfirmed, value == 0, wakeRetryAt.map({ $0 <= .now }) ?? true else { return }
+            guard offersWake, value == 0, wakeRetryAt.map({ $0 <= .now }) ?? true else { return }
         }
         await perform {
             if self.isDemo {
@@ -459,7 +490,19 @@ final class FleetStore {
                 self.notice = "Command accepted. TeslaMate readings can lag."
             }
         }
+        if !unconfirmed, store?.pendingControl?.car == car, store?.pendingControl?.host == host {
+            store?.pendingControl = nil
+        }
         if action == "wake", unconfirmed { wakeRetryAt = Date.now.addingTimeInterval(60) }
+    }
+
+    func finishCommandWait(sent: Date) {
+        guard sentAt == sent, !waitingForWake else { return }
+        if awaiting != nil && notice == nil {
+            notice = "No matching update from TeslaMate. Check the car before repeating the command."
+        }
+        awaiting = nil
+        sentAt = nil
     }
 
     func finishWakeWait(at date: Date) {

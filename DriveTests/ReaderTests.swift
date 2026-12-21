@@ -61,6 +61,11 @@ final class ReaderTests: XCTestCase {
         let edit = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(update.httpBody)) as? [String: Int])
         XCTAssertEqual(edit["previousCents"], 229)
         XCTAssertEqual(edit["totalCents"], 0)
+        XCTAssertTrue(charge.hasWholeCentCost)
+        charge.cost = 1.234
+        XCTAssertFalse(charge.hasWholeCentCost)
+        XCTAssertThrowsError(try reader.costRequest(charge, cents: 123, token: "fake"))
+        charge.cost = 2.29
         charge.id = nil
         XCTAssertThrowsError(try reader.costRequest(charge, cents: 10, token: "fake"))
     }

@@ -190,6 +190,10 @@ func TestCommandsRequireOwnerFreshIntentAndExactTarget(t *testing.T) {
 				req.Method = "GET"
 			case "query":
 				req.URL.RawQuery = "target=1"
+			case "duplicate":
+				req.Header.Add(mutate[1], req.Header.Get(mutate[1]))
+			case "empty":
+				req.Header.Set(mutate[1], "")
 			default:
 				req.Header.Set(mutate[0], "browser")
 			}
@@ -236,9 +240,17 @@ func TestCommandsRequireOwnerFreshIntentAndExactTarget(t *testing.T) {
 	for _, header := range []string{"Origin", "Sec-Fetch-Site", "Content-Type", "X-Drive-Controls"} {
 		post(auth, prepare, 403, header)
 	}
+	for _, header := range []string{"Origin", "Sec-Fetch-Site"} {
+		post(auth, prepare, 403, "empty", header)
+	}
+	for _, header := range []string{"Cf-Access-Jwt-Assertion", "Content-Type", "X-Drive-Controls"} {
+		post(auth, prepare, 403, "duplicate", header)
+	}
 	post(auth, prepare, 404, "query")
 	post(auth, prepare, 405, "method")
-	for _, bad := range []string{`{"op":"status","car":2}`, `{"op":"command","car":1,"url":"other"}`, `{}`, prepare + "{}", prepare + strings.Repeat(" ", 8192)} {
+	for _, bad := range []string{`{"op":"status","car":2}`, `{"op":"command","car":1,"url":"other"}`,
+		`{"op":"command","op":"status","car":1}`, `{"op":"status","Car":1}`, `{"op":"status","car":1,"value":null}`,
+		`{"op":"status","car":1,"action":"lock"}`, `{}`, prepare + "{}", prepare + strings.Repeat(" ", 8192)} {
 		post(auth, bad, 400)
 	}
 	if post(auth, status, 200).Linked {

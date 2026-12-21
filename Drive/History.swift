@@ -31,6 +31,9 @@ struct History: View {
         let entries = charging ? (charges ?? []).map(HistoryEntry.charge) : (snapshot.trips ?? []).map(HistoryEntry.trip)
         let span = period.bounds(in: calendar)
         let rows = complete ? query.select(entries, in: span, odometer: snapshot.odometer) : entries
+        let days = snapshot.historyDays
+        let partial = complete && span.map { $0.clamped(to: days) != $0 } == true
+        let unavailable = partial && rows.isEmpty && span?.overlaps(days) == false
         VStack(alignment: .leading, spacing: 14) {
             if !charging, let currentDrive, query.filter == .focus(.all), span?.contains(.now) != false {
                 CurrentDriveCard(drive: currentDrive, snapshot: snapshot)
@@ -42,7 +45,12 @@ struct History: View {
                     case .charge(let charge): result.add(charge)
                     }
                 }
-                summary(totals)
+                summary(totals, partial: partial)
+                if partial {
+                    let dates = HistoryPeriod.covering(days, in: calendar).label(in: calendar)
+                    Text(unavailable ? "History available \(dates)" : "Partial period · History available \(dates)")
+                        .font(.footnote).foregroundStyle(Color.detailText)
+                }
                 if let original {
                     Button {
                         period = original
@@ -78,7 +86,7 @@ struct History: View {
                         .id(interval)
                     }
                 }
-                controls(rows.count)
+                if !unavailable { controls(rows.count) }
             } else {
                 Text(charging ? "Recent charges" : "Recent trips")
                     .font(.headline).accessibilityAddTraits(.isHeader)
@@ -87,7 +95,7 @@ struct History: View {
             }
 
             LazyVStack(alignment: .leading, spacing: 0) {
-                if rows.isEmpty {
+                if rows.isEmpty && !unavailable {
                     Text(complete ? "No matches. Try a different period or filter." : "No recent records available.")
                         .foregroundStyle(Color.detailText).padding(.vertical, 12)
                 }
@@ -121,12 +129,12 @@ struct History: View {
         return calendar.startOfDay(for: first)..<calendar.span(.day, containing: max(first, .now)).upperBound
     }
 
-    private func summary(_ totals: Rollup) -> some View {
+    private func summary(_ totals: Rollup, partial: Bool) -> some View {
         let measured = charging ? totals.addedCharges : totals.measuredTrips
         let count = charging ? totals.charges : totals.trips
         let amount = charging ? totals.added : snapshot.distance(totals.measuredKm)
         let unit = charging ? "kWh" : snapshot.unit
-        let reading = Text(quantity(measured == 0 && count > 0 ? nil : amount, unit: unit))
+        let reading = Text(quantity(measured == 0 && (count > 0 || partial) ? nil : amount, unit: unit))
             .font(.largeTitle.weight(.semibold)).monospacedDigit().foregroundStyle(Color.primary)
         let picker = Button {
             dates = true
@@ -555,22 +563,24 @@ struct HistoryChart: View {
 
     var body: some View {
         let unit = charging ? "kWh" : snapshot.unit
+        let days = snapshot.historyDays
         let names = bins.map { HistoryPeriod.covering($0.span, in: snapshot.historyCalendar).label(in: snapshot.historyCalendar) }
         let step = size.isAccessibilitySize ? 1 : (bins.count + 6) / 7
         let axis = stride(from: 0, to: names.count, by: step).map { names[$0] }
         Chart(bins.indices, id: \.self) { index in
             let bin = bins[index]
-            let value = charging ? bin.value : snapshot.distance(bin.value)
+            let reading = bin.reading(in: days)
+            let value = charging ? reading.amount : snapshot.distance(reading.amount)
             let coverage = bin.missing == 0 ? "" : ", \(bin.missing) missing"
             BarMark(x: .value("Period", names[index]), y: .value(unit, value ?? 0), width: .ratio(0.56))
                 .cornerRadius(6)
                 .foregroundStyle(Color.accentColor)
                 .annotation(position: .top) {
-                    if bin.missing > 0 { Text("—").font(.caption).accessibilityHidden(true) }
+                    if bin.missing > 0 || reading.partial { Text("—").font(.caption).accessibilityHidden(true) }
                 }
                 .accessibilityLabel(names[index])
                 .accessibilityIdentifier("daily-reading")
-                .accessibilityValue(quantity(value, unit: unit) + coverage)
+                .accessibilityValue(quantity(value, unit: unit) + coverage + (reading.partial && value != nil ? ", partial" : ""))
         }
         .chartXAxis {
             AxisMarks(values: axis) { mark in

@@ -13,6 +13,12 @@ func chargeCents(_ input: String) -> Int? {
 }
 
 extension Charge {
+    // The server compares the previous total in integer cents before saving.
+    var hasWholeCentCost: Bool {
+        guard let cost else { return true }
+        return cost.isFinite && (cost * 100).rounded() / 100 == cost
+    }
+
     var pricingEnergy: (label: String, kWh: Double)? {
         if let usedKWh, usedKWh.isFinite, usedKWh > 0 { return ("Grid energy", usedKWh) }
         if let kWh, kWh.isFinite, kWh > 0 { return ("Battery energy", kWh) }
@@ -50,16 +56,22 @@ struct ChargeCost: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Button {
-                draft = Draft(charge: charge)
-            } label: {
-                Label(charge.cost == nil ? "Add cost" : "Edit cost",
-                      systemImage: charge.cost == nil ? "plus.circle.fill" : "pencil")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(minHeight: 44)
+            if charge.hasWholeCentCost {
+                Button {
+                    draft = Draft(charge: charge)
+                } label: {
+                    Label(charge.cost == nil ? "Add cost" : "Edit cost",
+                          systemImage: charge.cost == nil ? "plus.circle.fill" : "pencil")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44)
+                }
+                .layoutPriority(1)
+                .disabled(store.busy)
+            } else {
+                Text("View only. The recorded total includes a fraction of a cent.")
+                    .font(.footnote).foregroundStyle(Color.detailText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .layoutPriority(1)
-            .disabled(store.busy)
         }
         .padding(.horizontal, 16).padding(.vertical, charge.cost == nil ? 6 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)

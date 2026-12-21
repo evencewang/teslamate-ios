@@ -200,7 +200,7 @@ type adviceEntry struct {
 type adviceWindow struct {
 	legacy, written, sections adviceEntry
 	attempts                  [5]time.Time
-	// The library is bound to a single car. Only verified non-empty periods enter here.
+	// The MCP engine is bound to a single car. Only verified non-empty periods enter here.
 	dated map[int64]reportEvidence
 }
 
@@ -285,6 +285,7 @@ func adviceHandler(read func(context.Context, string, string) (int64, reportCoun
 		defer lock.Unlock()
 		var err error
 		var report *engineReport
+		var baseline reportEvidence
 		var library *reportLibrary
 		mode := r.Header.Get("X-Drive-Consumption")
 		if mode == "saved" && (!input.written || analysis.engine == nil || analysis.library == nil) {
@@ -308,10 +309,13 @@ func adviceHandler(read func(context.Context, string, string) (int64, reportCoun
 					return
 				}
 				report = &value
+				// A format switch must never count as a correction or expose focus to older clients.
+				baseline = value.Evidence
+				baseline.focus = value.modelFocus()
 				input.evidence = value.Evidence
 				if structured {
 					input.evidence.frequency = period
-					input.evidence.focus = value.modelFocus()
+					input.evidence.focus = baseline.focus
 					input.reportRevision = value.Revision
 				}
 			} else {
@@ -372,9 +376,9 @@ func adviceHandler(read func(context.Context, string, string) (int64, reportCoun
 			// revision itself also changes for edits outside the report.
 			last := entry.input
 			changed := input.written && last.scope == input.scope && last.start == input.start && last.evidence.changed(input.evidence)
-			if !latest {
+			if report != nil {
 				prior, ok := window.dated[input.start]
-				changed = ok && prior.changed(input.evidence)
+				changed = ok && prior.changed(baseline)
 			}
 			if remaining := window.reserve(time.Now(), expanded, changed); remaining > 0 {
 				w.Header().Set("Retry-After", strconv.Itoa(1+int(remaining/time.Second)))
@@ -384,11 +388,11 @@ func adviceHandler(read func(context.Context, string, string) (int64, reportCoun
 			if last != input {
 				*entry = adviceEntry{input: input}
 			}
-			if !latest {
+			if report != nil {
 				if window.dated == nil {
 					window.dated = make(map[int64]reportEvidence)
 				}
-				window.dated[input.start] = input.evidence
+				window.dated[input.start] = baseline
 			}
 			var result adviceResult
 			if input.written {

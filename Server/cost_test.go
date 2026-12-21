@@ -82,6 +82,11 @@ func TestCostBoundary(t *testing.T) {
 		{owner, strings.Replace(body, "1099", "-1", 1), "", 400, false},
 		{owner, strings.Replace(body, "1099", "1000000", 1), "", 400, false},
 		{owner, strings.Replace(body, "1099", "5.3", 1), "", 400, false},
+		{owner, strings.Replace(body, "1099", "null", 1), "", 400, false},
+		{owner, strings.Replace(body, "1099", `123,"totalCents":1099`, 1), "", 400, false},
+		{owner, strings.Replace(body, "1099", `123,"TOTALCENTS":1099`, 1), "", 400, false},
+		{owner, strings.Replace(body, "chargeID", "ChargeID", 1), "", 400, false},
+		{owner, strings.Replace(body, "null", `123,"previousCents":null`, 1), "", 400, false},
 		{owner, strings.Replace(body, `"totalCents":1099`, `"energy":5`, 1), "", 400, false},
 		{owner, strings.Replace(body, `"previousCents":null,`, "", 1), "", 400, false},
 		{owner, strings.Replace(body, "null", "0", 1), "", 409, true},
@@ -100,6 +105,19 @@ func TestCostBoundary(t *testing.T) {
 		h(res, req)
 		if res.Code != tc.code || res.Body.Len() != 0 || (saves != before) != tc.saved || res.Header().Get("Cache-Control") != "private, no-store" {
 			t.Errorf("wanted %d, got %d with %d calls", tc.code, res.Code, saves-before)
+		}
+	}
+	for _, name := range []string{"Cf-Access-Jwt-Assertion", "Content-Type", "X-Drive-Cost", "Origin", "Sec-Fetch-Site"} {
+		before := saves
+		req := httptest.NewRequest("PATCH", path, strings.NewReader(body))
+		req.Header.Set("Cf-Access-Jwt-Assertion", owner)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Drive-Cost", "CAD")
+		req.Header.Add(name, "")
+		res := httptest.NewRecorder()
+		h(res, req)
+		if res.Code != 403 || res.Body.Len() != 0 || saves != before {
+			t.Errorf("accepted ambiguous %s header", name)
 		}
 	}
 	for auth, want := range map[string]string{owner: "CAD", other: ""} {

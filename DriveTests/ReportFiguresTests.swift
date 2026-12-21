@@ -285,6 +285,53 @@ extension ReportFiguresTests {
         } catch ReportFailure.changed {}
     }
 
+    @MainActor func testReportDenialRechecksSessionWithoutLosingValidOfflineHistory() async throws {
+        let vault = Vault(account: UUID().uuidString)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? vault.delete(); try? FileManager.default.removeItem(at: directory) }
+        let file = HistoryFile(directory: directory)
+        let key = Archive.newKey()
+        let scope = String(repeating: "a", count: 64)
+        let reader = try Reader(address: "cars.example.org", source: .history)
+        var snapshot = Snapshot.demo()
+        snapshot.hasArchive = true
+        snapshot.archiveScope = scope
+        let copy = Archive(zone: try XCTUnwrap(snapshot.zone), scope: scope, checked: .now, cad: true,
+                           trips: snapshot.trips ?? [], charges: snapshot.charges ?? [])
+        try file.save(copy, key: key)
+        try vault.save(Connection(host: reader.host, source: .history, token: "fixture",
+                                  expires: .now.addingTimeInterval(500), summary: snapshot.summary, checkedAt: .now,
+                                  historyKey: key, reportScope: scope))
+        var calls = 0
+        let store = DriveStore(vault: vault, historyFile: file) { _, _ in
+            calls += 1
+            if calls == 2 { throw ReadFailure.signIn }
+            return snapshot
+        }
+        XCTAssertNotNil(store.history)
+        let denied = try XCTUnwrap(HTTPURLResponse(url: reader.url, statusCode: 403, httpVersion: nil, headerFields: nil))
+        for _ in 1...2 {
+            do {
+                _ = try await reader.decodeSaved(AsyncStream<UInt8> { $0.finish() }, response: denied, scope: scope, before: nil)
+                XCTFail("Denied library response")
+            } catch {
+                XCTAssertEqual(error as? ReportFailure, .denied)
+                await store.handleReportFailure(error, token: "fixture")
+            }
+            if calls == 1 {
+                XCTAssertEqual(store.connection?.validToken, "fixture")
+                XCTAssertEqual(try vault.load()?.historyKey, key)
+                XCTAssertNotNil(store.history)
+                XCTAssertFalse(store.needsSignIn)
+            }
+        }
+        XCTAssertEqual(calls, 2)
+        XCTAssertTrue(store.needsSignIn)
+        XCTAssertNil(store.history)
+        XCTAssertNil(try vault.load()?.historyKey)
+        XCTAssertThrowsError(try file.load(key: key))
+    }
+
     func testPastPeriodNeedsLibraryAndACompleteCalendarWindow() throws {
         var (s, report, _) = try fixture()
         s.hasAdvice = true

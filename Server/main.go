@@ -145,7 +145,7 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 			return
 		}
 		if patch {
-			if !canEdit {
+			if !canEdit || len(r.Header.Values("Cf-Access-Jwt-Assertion")) != 1 {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}

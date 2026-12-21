@@ -115,8 +115,7 @@ extension Reader {
 
     func decodeSaved<Body: AsyncSequence>(_ bytes: Body, response: URLResponse, scope: String,
                                          before: String?) async throws -> SavedPage where Body.Element == UInt8 {
-        if response.url == url, (response as? HTTPURLResponse)?.statusCode == 409 { throw ReportFailure.changed }
-        let data = try await read(bytes, response: response, expected: url, type: "application/json", limit: 102_400)
+        let data = try await reportBody(bytes, response: response, limit: 102_400)
         guard let http = response as? HTTPURLResponse, http.value(forHTTPHeaderField: "X-Drive-Saved") == "1",
               http.value(forHTTPHeaderField: "X-Drive-Scope") == scope,
               let page = try? JSONDecoder().decode(SavedPage.self, from: data),
@@ -136,6 +135,14 @@ extension Snapshot {
 }
 
 extension DriveStore {
+    func handleReportFailure(_ error: Error, token: String) async {
+        guard connection?.token == token else { return }
+        if case ReadFailure.signIn = error { rejectedSession(token) }
+        // A disabled add-on and a revoked session can both return 403. Only the
+        // regular dashboard can tell them apart. Never retry the paid request.
+        if case ReportFailure.denied = error { await refresh() }
+    }
+
     // Both entry points recheck the same owner, dates and archive revision before a paid request.
     func analyze(period: ReportPeriod, span: Range<Date>, snapshot: Snapshot,
                  reanalyze: Bool, after previous: String? = nil) async throws -> ReportResult {
@@ -174,7 +181,7 @@ extension DriveStore {
             return value
         } catch {
             if sessionID == session {
-                if case ReadFailure.signIn = error { rejectedSession(token) }
+                await handleReportFailure(error, token: token)
                 if case ReportFailure.changed = error { remember(nil, for: period) }
             }
             if case ReadFailure.offline = error { throw ReportFailure.offline }
@@ -277,10 +284,10 @@ struct SavedReports: View {
             more = page.more
         } catch {
             guard !Task.isCancelled, session == store.sessionID else { return }
-            if case ReportFailure.changed = error {
+            if let failure = error as? ReportFailure, failure == .changed || failure == .denied {
                 items = []
-                dismiss()
                 await store.refresh()
+                dismiss()
                 return
             }
             if case ReadFailure.signIn = error { store.rejectedSession(token) }

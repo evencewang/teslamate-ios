@@ -23,6 +23,9 @@ final class DriveStore {
     private let historyFile: HistoryFile
     private let clearAlerts: () -> Void
     private var historyGeneration = UUID()
+    private var needsCompletedRefresh = false
+    // Keep only the target of an unresolved submission through an automatic sign-in expiry.
+    var pendingControl: (host: String, car: Int)?
     private(set) var sessionID = UUID()
     private let vault: Vault
     private let fetch: (Reader, String?) async throws -> Snapshot
@@ -51,7 +54,12 @@ final class DriveStore {
             guard example != "welcome" else { return }
             let driving = ["current-drive", "stale-drive", "ambiguous-drive", "unknown-drive"].contains(example)
             demo(driving: driving)
-            if example == "report-edit" {
+            if example == "history-settings" {
+                // Exercise owner-only Settings sections without credentials or a live reader.
+                source = .history
+                connection = Connection(host: "cars.example.test", source: .history)
+                reading?.hasArchive = true
+            } else if example == "report-edit" {
                 // Make the monthly fixture editable regardless of the current day.
                 reading?.charges = archive?.charges
             } else if driving {
@@ -148,6 +156,7 @@ final class DriveStore {
         }
         clearArchive()
         isDemo = false
+        pendingControl = nil
         connection = nil
         fleet = nil
         reading = nil
@@ -180,10 +189,10 @@ final class DriveStore {
             let reader = try Reader(address: connection.host, source: .history)
             let next = try await load(reader, token, scope)
             guard stillCurrent() else { return }
-            let closed = reading?.currentDrive != nil && next == nil
+            if reading?.currentDrive != nil && next == nil { needsCompletedRefresh = true }
             reading?.currentDrive = next
-            // Only closure needs a new completed snapshot. Ordinary samples never touch history or the vault.
-            if closed, fleet?.busy != true, signInURL == nil { await refresh() }
+            // A failed closure refresh must not lose the only transition to idle.
+            if needsCompletedRefresh, next == nil, fleet?.busy != true, signInURL == nil { await refresh() }
         } catch ReadFailure.signIn {
             if stillCurrent() { rejectedSession(token) }
         } catch ReadFailure.progressDisabled {
@@ -238,6 +247,7 @@ final class DriveStore {
 
     private func clearArchive() {
         cancelHistoryLoad()
+        needsCompletedRefresh = false
         sessionID = UUID()
         reportResults.removeAll()
         sampleReports.removeAll()
@@ -283,6 +293,8 @@ final class DriveStore {
     }
 
     private func install(_ copy: Archive, on snapshot: Snapshot) {
+        var copy = copy
+        copy.temperatureUnit = snapshot.vehicle?.temperatureUnit ?? copy.temperatureUnit
         if copy.version == nil || copy.version != archive?.version || copy.scope != archive?.scope {
             reportResults.removeAll()
         }
@@ -433,6 +445,7 @@ final class DriveStore {
                 reportResults.removeAll()
             }
             current.update(with: snapshot, at: now)
+            needsCompletedRefresh = false
             connection = current
             source = current.source
             reading = snapshot

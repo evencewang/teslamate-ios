@@ -127,7 +127,7 @@ func (a *fleetAuth) finish(ctx context.Context, subject, state, code string) err
 }
 
 func (a *fleetAuth) access(ctx context.Context, subject string) (string, error) {
-	if !a.linked(subject) {
+	if !a.linked(subject) || a.link.Refresh == "" {
 		return "", &commandError{code: "signIn"}
 	}
 	if !time.Now().Before(a.expires) {
@@ -139,6 +139,18 @@ func (a *fleetAuth) access(ctx context.Context, subject string) (string, error) 
 	return a.token, nil
 }
 
+// While the directory change is uncertain, allow the owner to disconnect
+// again but keep every credential out of use.
+func (a *fleetAuth) syncDirectory(owner string) error {
+	a.link, a.token, a.expires = fleetLink{Owner: owner}, "", time.Time{}
+	dir, err := os.Open(filepath.Dir(a.path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
 func (a *fleetAuth) disconnect(subject string) error {
 	if subject == "" || (a.link.Owner != "" && !a.linked(subject)) {
 		return &commandError{code: "rejected"}
@@ -147,7 +159,10 @@ func (a *fleetAuth) disconnect(subject string) error {
 		if err := os.Remove(a.path); err != nil && !os.IsNotExist(err) {
 			return &commandError{code: "unavailable"}
 		}
-		a.link, a.token, a.expires = fleetLink{}, "", time.Time{}
+		if a.syncDirectory(a.link.Owner) != nil {
+			return &commandError{code: "unavailable"}
+		}
+		a.link = fleetLink{}
 	}
 	if a.pendingOwner == a.owner(subject) {
 		a.pending, a.pendingOwner = "", ""
@@ -214,6 +229,9 @@ func (a *fleetAuth) exchange(ctx context.Context, subject string, form url.Value
 		err = f.Sync()
 	}
 	if f.Close() != nil || err != nil || os.Rename(f.Name(), a.path) != nil {
+		return failure
+	}
+	if a.syncDirectory(next.Owner) != nil {
 		return failure
 	}
 	a.link, a.token = next, tok.Access

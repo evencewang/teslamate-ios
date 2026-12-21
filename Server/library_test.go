@@ -120,11 +120,11 @@ func TestSavedAnalysisOwnerLifecycle(t *testing.T) {
 	previous, start, end := mcpMonth()
 	original := start
 	var calls, reads int
-	var fail, stale bool
+	var fail, stale, allowLatest bool
 	engine := &consumptionEngine{car: 1,
 		read: func(_ context.Context, period, car string, since int64, rev string, latest bool) (reportWindow, error) {
 			reads++
-			if latest || period != "month" || car != scope || since != start.Unix() || rev != revision || stale && reads == 3 {
+			if latest && !allowLatest || period != "month" || car != scope || since != start.Unix() || rev != revision || stale && reads == 3 {
 				return reportWindow{}, sql.ErrNoRows
 			}
 			return reportWindow{zone: r.Report.Zone, previous: previous, end: end}, nil
@@ -263,9 +263,15 @@ func TestSavedAnalysisOwnerLifecycle(t *testing.T) {
 	if calls != 6 {
 		t.Fatal("library bypassed budget")
 	}
+	// The latest and saved clients must share one correction even across response formats.
+	allowLatest = true
+	latest := post.Clone()
+	latest.Set("X-Drive-Consumption", "1")
+	legacy.Set("X-Drive-Reanalyze", "1")
 	r.Report.Evidence.Current.KnownCost = tenth(23)
-	req("POST", post, 200)
+	req("POST", latest, 200)
 	req("POST", post, 429)
+	req("POST", legacy, 429)
 	list(5)
 	if err := os.Chmod(dir, 0755); err != nil {
 		t.Fatal(err)
@@ -280,8 +286,9 @@ func TestSavedAnalysisOwnerLifecycle(t *testing.T) {
 	}
 	fail = true
 	r.Report.Evidence.Previous.GridKWh = tenth(12)
-	req("POST", post, 503)
+	req("POST", legacy, 503)
 	req("POST", post, 429)
+	req("POST", latest, 429)
 	if calls != 8 {
 		t.Fatal("failed new-input attempt unlocked a second retry")
 	}

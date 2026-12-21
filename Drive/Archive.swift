@@ -48,6 +48,7 @@ struct Archive: Codable, Sendable {
     let cad: Bool
     let trips: [Trip]
     var charges: [Charge]
+    var temperatureUnit: String?
 
     static func newKey() -> Data {
         SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
@@ -101,6 +102,9 @@ struct Archive: Codable, Sendable {
 
     func applying(to base: Snapshot) -> Snapshot {
         var snapshot = base
+        if snapshot.vehicle == nil, let temperatureUnit, ["C", "F"].contains(temperatureUnit) {
+            snapshot.vehicle = Vehicle(temperatureUnit: temperatureUnit)
+        }
         snapshot.hasCurrentDrive = nil
         snapshot.currentDrive = nil
         snapshot.trips = trips

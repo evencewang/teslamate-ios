@@ -33,27 +33,24 @@ func configuredEditor() *costEditor {
 
 func (e *costEditor) patch(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 	// Native calls only. Reject browser origins and never enable cross-origin preflight.
-	if r.Header.Get("Content-Type") != "application/json" || r.Header.Get("X-Drive-Cost") != "CAD" ||
-		r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+	if len(r.Header.Values("Content-Type")) != 1 || r.Header.Get("Content-Type") != "application/json" ||
+		len(r.Header.Values("X-Drive-Cost")) != 1 || r.Header.Get("X-Drive-Cost") != "CAD" ||
+		len(r.Header.Values("Origin")) != 0 || len(r.Header.Values("Sec-Fetch-Site")) != 0 {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	var change struct {
-		ID       int32           `json:"chargeID"`
-		Start    int64           `json:"startMicros"`
-		Previous json.RawMessage `json:"previousCents"`
-		Total    *int32          `json:"totalCents"`
-	}
+	var id, total int32
+	var start int64
+	var rawPrevious json.RawMessage
 	var previous *int64
-	body := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512))
-	body.DisallowUnknownFields()
-	if body.Decode(&change) != nil || body.Decode(new(any)) != io.EOF || change.ID < 1 || change.Start < 1 ||
-		change.Total == nil || *change.Total < 0 || *change.Total > 999999 ||
-		json.Unmarshal(change.Previous, &previous) != nil {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 512))
+	if err != nil || !reportFields(body, map[string]any{
+		"chargeID": &id, "startMicros": &start, "previousCents": &rawPrevious, "totalCents": &total,
+	}) || id < 1 || start < 1 || total < 0 || total > 999999 || json.Unmarshal(rawPrevious, &previous) != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	saved, err := e.save(ctx, change.ID, change.Start, previous, *change.Total)
+	saved, err := e.save(ctx, id, start, previous, total)
 	switch {
 	case err != nil:
 		w.WriteHeader(http.StatusServiceUnavailable)

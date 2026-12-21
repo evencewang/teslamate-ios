@@ -169,7 +169,15 @@ func TestVehicleCommandValidation(t *testing.T) {
 // A simulated vehicle answers the SDK's handshake using an independent test key.
 func vehicleReply(vin string, req *universal.RoutableMessage, unpaired bool) ([]byte, error) {
 	reply := &universal.RoutableMessage{RequestUuid: req.Uuid, ToDestination: req.FromDestination, FromDestination: req.ToDestination}
-	if unpaired {
+	// Exercise both the session-info and direct fault forms of a missing key.
+	if unpaired && req.GetToDestination().GetDomain() == protocol.DomainVCSEC {
+		info, err := proto.Marshal(&signatures.SessionInfo{Status: signatures.Session_Info_Status_SESSION_INFO_STATUS_KEY_NOT_ON_WHITELIST})
+		if err != nil {
+			return nil, err
+		}
+		reply.Payload = &universal.RoutableMessage_SessionInfo{SessionInfo: info}
+		reply.SignedMessageStatus = &universal.MessageStatus{OperationStatus: universal.OperationStatus_E_OPERATIONSTATUS_ERROR}
+	} else if unpaired {
 		reply.SignedMessageStatus = &universal.MessageStatus{SignedMessageFault: universal.MessageFault_E_MESSAGEFAULT_ERROR_UNKNOWN_KEY_ID}
 	} else if hello := req.GetSessionInfoRequest(); hello != nil {
 		key := protocol.UnmarshalECDHPrivateKey(bytes.Repeat([]byte{2}, 32))
@@ -270,6 +278,13 @@ func TestSignedCommandsOnly(t *testing.T) {
 	}
 }
 
+func TestExplicitErrorWithoutFaultCannotConfirmACommand(t *testing.T) {
+	t.Run("unpairedSession", func(t *testing.T) { testAction(t, "lock", 0, 2, 200, "unpaired") })
+	for _, action := range []string{"lock", "trunk", "honk"} {
+		t.Run(action, func(t *testing.T) { testAction(t, action, 0, 2, 200, "unconfirmed") })
+	}
+}
+
 func testAction(t *testing.T, name string, value, failAt, status int, want string) {
 	t.Helper()
 	domain, apply := actionFor(name, value)
@@ -306,6 +321,19 @@ func testAction(t *testing.T, name string, value, failAt, status int, want strin
 			code = status
 			if want == "asleep" {
 				body = []byte("Vehicle is offline")
+			}
+		} else if calls == failAt && want == "unconfirmed" {
+			// Even an otherwise valid acknowledgement cannot override an explicit error.
+			wire, err := proto.Marshal(&universal.RoutableMessage{
+				RequestUuid: msg.Uuid, ToDestination: msg.FromDestination, FromDestination: msg.ToDestination,
+				SignedMessageStatus: &universal.MessageStatus{OperationStatus: universal.OperationStatus_E_OPERATIONSTATUS_ERROR},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err = json.Marshal(map[string][]byte{"response": wire})
+			if err != nil {
+				t.Fatal(err)
 			}
 		} else {
 			var err error

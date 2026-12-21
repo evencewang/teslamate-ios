@@ -153,7 +153,7 @@ With MCP enabled, add `X-Drive-Consumption: 1` to a written POST to request four
 
 All model requests require a deliberate owner tap and may incur charges. The app rechecks the archive on an analysis tap and never invokes Bedrock on save. An ordinary POST reuses the last answer for identical inputs. By default both modes share one attempt per report frequency per hour per process, including failed attempts.
 
-Optionally set `DRIVE_ANALYSIS_REFRESH=1` alongside written analysis and recreate the reader. This advertises `X-Drive-Reanalyze: 1` to the owner and enables **Regenerate**. Only that action sends the same header on a written POST to bypass the cache. All modes share five provider attempts per rolling hour for each of week, month and year. Once all five are used, a written analysis can still run when the database confirms changed figures or coverage for the same car and period, including the comparison period. A different archive revision alone or a temporary loss of optional telemetry never qualifies. Each new change can incur an additional charge. Failed attempts also count. The last successful answer survives a failed rerun of unchanged data. The in-memory budget and cache reset on process restart. The optional library survives restarts.
+Optionally set `DRIVE_ANALYSIS_REFRESH=1` alongside written analysis and recreate the reader. This advertises `X-Drive-Reanalyze: 1` to the owner and enables **Regenerate**. Only that action sends the same header on a written POST to bypass the cache. All modes share five provider attempts per rolling hour for each of week, month and year. A correction to the same figures grants at most one additional attempt across app versions. Once all five are used, a written analysis can still run when the database confirms changed figures or coverage for the same car and period, including the comparison period. A different archive revision alone or a temporary loss of optional telemetry never qualifies. Each new change can incur an additional charge. Failed attempts also count. The last successful answer survives a failed rerun of unchanged data. The in-memory budget and cache reset on process restart. The optional library survives restarts.
 
 The service returns `Retry-After` when the budget is exhausted or another analysis is running. Use provider-side quotas and alerts too. Initial schema compilation may exceed the interactive timeout. The local report remains available. Set `DRIVE_ANALYSIS=0` and recreate the reader to disable the written feature.
 
@@ -329,7 +329,7 @@ Refresh as the approved user and open a completed charge. Check for **Add cost**
 
 ### Save contract
 
-Only the approved user receives `X-Drive-Cost: CAD` on a successful GET. After explicit confirmation, a native client can send `PATCH /mobile/v1/snapshot` with the same Access session, `Content-Type: application/json` and `X-Drive-Cost: CAD`. Requests with `Origin` or `Sec-Fetch-Site` headers are rejected. Send one JSON object of at most 512 bytes with these four fields.
+Only the approved user receives `X-Drive-Cost: CAD` on a successful GET. After explicit confirmation, a native client can send `PATCH /mobile/v1/snapshot` with the same Access session, `Content-Type: application/json` and `X-Drive-Cost: CAD`. Requests with `Origin` or `Sec-Fetch-Site` headers are rejected. Send one JSON object of at most 512 bytes with these four fields. Supply each field exactly once with the spelling and capitalization shown.
 
 | Field | Value |
 | --- | --- |

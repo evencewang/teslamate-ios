@@ -80,7 +80,7 @@ struct Reader: Sendable {
         guard source == .history, let token else { throw CostFailure.signIn }
         guard let id = charge.id, (1...Int(Int32.max)).contains(id), (0...999_999).contains(cents),
               charge.start.timeIntervalSince1970 > 0, charge.start.timeIntervalSinceNow < 300,
-              (-100_000_000...100_000_000).contains(charge.cost ?? 0) else { throw CostFailure.unavailable }
+              charge.hasWholeCentCost, (-100_000_000...100_000_000).contains(charge.cost ?? 0) else { throw CostFailure.unavailable }
         var patch = try request(token: token)
         patch.httpMethod = "PATCH"
         patch.setValue("application/json", forHTTPHeaderField: "Content-Type")

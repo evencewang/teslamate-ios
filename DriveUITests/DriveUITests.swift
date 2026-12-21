@@ -205,6 +205,25 @@ import XCTest
         XCTAssertFalse(app.alerts.firstMatch.exists)
     }
 
+    func testHistorySettingsOpenFromEveryTab() {
+        launch("history-settings")
+        let bar = app.navigationBars["Settings"]
+        for tab in ["Trends", "Trips", "Charges", "Overview"] {
+            let button = app.tabBars.buttons[tab]
+            XCTAssertTrue(button.waitForExistence(timeout: 6))
+            button.tap()
+            app.buttons["Settings"].tap()
+            XCTAssertTrue(bar.waitForExistence(timeout: 5))
+            let weekly = app.switches["Weekly"].firstMatch
+            for _ in 0..<3 where !weekly.isHittable { app.swipeUp() }
+            XCTAssertTrue(weekly.exists)
+            XCTAssertTrue(weekly.isEnabled)
+            bar.buttons["Done"].tap()
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            XCTAssertTrue(button.isSelected)
+        }
+    }
+
     func testExploreTrendsAndRecords() throws {
         launch("trips")
         XCTAssertTrue(app.tabBars.buttons["Trends"].waitForExistence(timeout: 9))

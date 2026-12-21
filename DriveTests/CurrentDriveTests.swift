@@ -162,7 +162,8 @@ final class CurrentDriveTests: XCTestCase {
         var calls = 0
         let store = DriveStore(vault: vault) { _, _ in
             calls += 1
-            if calls == 2 { snapshot.trips?.insert(Trip(start: .now.addingTimeInterval(-125), minutes: 2, km: 1.4), at: 0) }
+            if calls == 2 { throw ReadFailure.offline }
+            if calls == 3 { snapshot.trips?.insert(Trip(start: .now.addingTimeInterval(-125), minutes: 2, km: 1.4), at: 0) }
             return snapshot
         }
         await store.refresh()
@@ -186,9 +187,12 @@ final class CurrentDriveTests: XCTestCase {
         XCTAssertEqual(calls, 1)
         await store.refreshProgress { _, _, _ in nil }
         XCTAssertNil(store.reading?.currentDrive)
+        XCTAssertEqual(store.reading?.trips?.count, completed)
+        XCTAssertEqual(calls, 2)
+        await store.refreshProgress { _, _, _ in nil }
         XCTAssertEqual(store.reading?.trips?.count, (completed ?? 0) + 1)
         await store.refreshProgress { _, _, _ in nil }
-        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(calls, 3)
         await store.refreshProgress { _, _, _ in
             store.disconnect()
             return drive

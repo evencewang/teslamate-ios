@@ -83,7 +83,7 @@ For a missing trip distance the add-on estimates the odometer at each endpoint b
 
 Trip energy is estimated from the drop in TeslaMate’s preferred range and the car’s efficiency factor. **Est. full range** uses sessions that ended with at least 50% battery to estimate range at 100%. It cannot diagnose battery health.
 
-**Known cost** sums only priced sessions. Check **Priced charges** for coverage. TeslaMate stores numbers without a currency code. The app does no currency conversion. Older charges outside the recent dashboard set are view-only.
+**Known cost** sums only priced sessions. Check **Priced charges** for coverage. TeslaMate stores numbers without a currency code. The app does no currency conversion. Older charges outside the recent dashboard set are view-only. A total with fractions of a cent also stays view-only so an edit cannot overwrite a more precise price.
 
 If your prices are in Canadian dollars, an administrator can [enable CAD cost editing for one account](Server/README.md#optional-cad-cost-editing). In **Charges**, open a completed session and choose **Add cost** or **Edit cost**. Enter the total in CAD. The app shows CAD/kWh using positive grid energy, falling back to battery energy when needed. With no usable energy reading, only the total is shown.
 
@@ -107,7 +107,7 @@ With controls enabled, the five shortcuts below the car open **Trunks**, **[Clim
 
 The sliders propose a cabin temperature or charge limit. Tap **Set** to review the exact value. Every live action requires confirmation and fresh Face ID, Touch ID or passcode approval. The server checks your iPhone’s signature for that action. Linking and disconnecting also require approval.
 
-Closing a panel after sending a command leaves a short series of TeslaMate refreshes running while the app is in the foreground. These refreshes never contact Fleet or repeat a command.
+Closing a panel after sending a command leaves a short series of TeslaMate refreshes running while the app is in the foreground. These refreshes never contact Fleet or repeat a command. If no matching reading arrives, check the car before repeating the action. An uncertain delivery still requires acknowledgement after signing back in on the same phone during that app session. If linking or disconnecting was interrupted, **Check connection** reads the server’s local status.
 
 If the car is asleep, tap **Wake vehicle**, confirm **Wake** and authenticate. The button also appears after a command reports the car is asleep or unreachable. When the last reading says awake, look in **Controls → •••**. Allow [up to a minute to reconnect](https://developer.tesla.com/docs/fleet-api/getting-started/best-practices). Wait for a fresh TeslaMate reading, then start climate or repeat the intended action yourself.
 

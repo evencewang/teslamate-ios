@@ -231,6 +231,8 @@ The service’s `requiresPairing` hint means it has not confirmed a command sinc
 
 Starting sign-in, completing it, sending any vehicle command and disconnecting each require fresh owner authentication and a separately signed challenge. Each approval is bound to the owner, host, car and specific operation, including the selected action and value. It is valid once for 30 seconds, including time spent refreshing the token. Only one action can run at a time.
 
+The command service rejects duplicate or incorrectly capitalized request fields. A status check accepts only the operation and car. An explicit vehicle error without a specific fault leaves the command unconfirmed.
+
 The server allows up to 25 seconds per request, including up to 10 seconds for vehicle communication. A timeout can leave the outcome unknown. Check the car before repeating any unconfirmed action, especially the rear trunk toggle.
 
 - **Wake vehicle** — Confirm and authenticate to send one [`wake_up` request](https://developer.tesla.com/docs/fleet-api/endpoints/vehicle-endpoints) for the configured car. This uses the existing `vehicle_cmds` permission. A cloud wake cannot verify a virtual key. The running service holds further wakes for 60 seconds after acceptance or an uncertain outcome. The app checks TeslaMate for updated readings. Climate and other commands need separate approval.

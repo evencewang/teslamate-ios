@@ -19,6 +19,7 @@ private let oauth = "https://auth.tesla.com/oauth2/v3/authorize?client_id=fixtur
     var reasons = [String]()
     var beforeSigning: (() async throws -> Void)?
     var edit: ((FleetRequest, inout FleetReply) -> Void)?
+    var loseReply: String?
     var operations: [String] { calls.map(\.op) }
     private var challenge: FleetReply?
 
@@ -75,6 +76,7 @@ private let oauth = "https://auth.tesla.com/oauth2/v3/authorize?client_id=fixtur
                 XCTFail("Unexpected operation")
             }
             self.edit?(req, &reply)
+            if self.loseReply == req.op { throw FleetFailure.unavailable }
             return reply
         }
     }
@@ -157,6 +159,96 @@ final class FleetStoreTests: XCTestCase {
         XCTAssertNil(fleet.message)
         XCTAssertFalse(fleet.awaitingStatus)
         XCTAssertEqual(server.operations, ["status", "challenge", "command", "status"])
+    }
+
+    @MainActor func testCommandWaitEndsAndNeverResurfacesAfterUncertainty() async throws {
+        try vault.save(Connection(host: "cars.example.org", source: .history, token: "test", expires: .distantFuture))
+        let store = DriveStore(vault: vault) { _, _ in
+            Snapshot(unit: "km", state: "online", controlsCarID: 7, status: VehicleStatus(locked: true))
+        }
+        await store.refresh()
+        let server = Fixture()
+        let fleet = server.client(store)
+        await fleet.loadStatus()
+        await fleet.send("unlock")
+        let first = try XCTUnwrap(fleet.sentAt)
+        fleet.finishCommandWait(sent: first.addingTimeInterval(-1))
+        XCTAssertTrue(fleet.awaitingStatus)
+        fleet.finishCommandWait(sent: first)
+        XCTAssertFalse(fleet.awaitingStatus)
+        XCTAssertTrue(fleet.message?.contains("No matching update") == true)
+        XCTAssertEqual(store.reading?.lastKnown.locked, true)
+        await fleet.send("unlock")
+        XCTAssertTrue(fleet.awaitingStatus)
+        server.loseReply = "command"
+        await fleet.send("trunk")
+        XCTAssertTrue(fleet.unconfirmed)
+        XCTAssertNil(fleet.sentAt)
+        let reopened = server.client(store)
+        XCTAssertTrue(reopened.unconfirmed)
+        reopened.acknowledge()
+        XCTAssertNil(store.pendingControl)
+        fleet.acknowledge()
+        XCTAssertNil(fleet.message)
+        XCTAssertNil(store.pendingControl)
+        XCTAssertFalse(fleet.awaitingStatus)
+        XCTAssertEqual(server.operations.filter { $0 == "command" }.count, 3)
+    }
+
+    @MainActor func testLostLinkRepliesRequireLocalStatusWithoutResubmission() async throws {
+        let store = try await dashboard()
+        let server = Fixture()
+        server.linked = false
+        let fleet = server.client(store)
+        await fleet.loadStatus()
+        server.loseReply = "finish"
+        await fleet.connect { _ in
+            try XCTUnwrap(URL(string: "atriumdrive://fleet/callback?state=" + state + "&code=a%2Bb"))
+        }
+        XCTAssertTrue(server.linked)
+        XCTAssertFalse(fleet.deviceReady)
+        XCTAssertTrue(fleet.message?.contains("Check connection") == true)
+        await fleet.loadStatus()
+        XCTAssertTrue(fleet.linked)
+        server.loseReply = "disconnect"
+        await fleet.disconnect()
+        XCTAssertFalse(server.linked)
+        XCTAssertFalse(fleet.deviceReady)
+        await fleet.loadStatus()
+        XCTAssertFalse(fleet.linked)
+        XCTAssertTrue(fleet.deviceReady)
+        XCTAssertEqual(server.operations, ["status", "challenge", "start", "challenge", "finish", "status",
+                                           "challenge", "disconnect", "status"])
+    }
+
+    @MainActor func testExpiredSessionRetainsUncertainDeliveryOnlyForTheSameCar() async throws {
+        for target in [7, 8] {
+            var car = 7
+            let store = try await dashboard { car }
+            let server = Fixture()
+            let fleet = server.client(store)
+            await fleet.loadStatus()
+            server.edit = { request, _ in
+                if request.op == "command" { store.rejectedSession("test") }
+            }
+            await fleet.send("trunk")
+            XCTAssertTrue(fleet.unconfirmed)
+            XCTAssertNil(store.connection?.validToken)
+            car = target
+            let cookie = try XCTUnwrap(HTTPCookie(properties: [.domain: "cars.example.org", .path: "/",
+                .name: "CF_Authorization", .value: "replacement", .secure: "TRUE"]))
+            await store.refresh(cookie: cookie)
+            let restored = try XCTUnwrap(store.fleet)
+            XCTAssertEqual(restored.unconfirmed, target == 7)
+            if target == 7 {
+                XCTAssertEqual(restored.message, FleetStore.feedback("unconfirmed"))
+                restored.acknowledge()
+                XCTAssertNil(store.pendingControl)
+            }
+            XCTAssertEqual(server.operations, ["status", "challenge", "command"])
+            store.disconnect()
+            XCTAssertNil(store.pendingControl)
+        }
     }
 
     func testLoginAndCallbackValidateEveryTarget() throws {
@@ -581,6 +673,7 @@ final class FleetStoreTests: XCTestCase {
             XCTAssertNil(client.sentAt)
             XCTAssertNil(client.keyHint)
             XCTAssertEqual(other.operations, failure == "wakePending" ? ["status", "challenge"] : ["status", "challenge", "command"])
+            client.acknowledge()
         }
     }
 

@@ -1,7 +1,7 @@
 import Foundation
 
 extension Trip {
-    var end: Date { start.addingTimeInterval(seconds ?? Double(minutes * 60)) }
+    var end: Date { start.sessionEnd(seconds: seconds, minutes: minutes) }
 }
 
 extension Charge {
@@ -9,6 +9,15 @@ extension Charge {
         guard var current = live?.charges?.first(where: { $0.key == key }) else { return (self, false) }
         if current.endRangeKm == nil { current.endRangeKm = endRangeKm }
         return (current, current.id != nil && live?.editCosts == true)
+    }
+}
+
+extension Snapshot {
+    var historyDays: Range<Date> {
+        let calendar = historyCalendar
+        let last = calendar.span(.day, containing: week?.last?.day ?? .now)
+        let first = totals?.since.map { calendar.startOfDay(for: $0) } ?? last.lowerBound
+        return min(first, last.lowerBound)..<last.upperBound
     }
 }
 
@@ -201,8 +210,9 @@ enum HistoryFilter: Equatable {
         case .focus(let focus): return focus.matches(entry, odometer: odometer)
         case .limits(let metric, let min, let max):
             guard let value = metric.value(entry), value.isFinite else { return false }
-            // Allow arithmetic noise from rates and unit conversions at inclusive limits.
-            let tolerance = 4 * Swift.max(value.ulp, Double.ulpOfOne)
+            // Subtracting the Fahrenheit offset can leave rounding noise even near zero Celsius.
+            let scale = metric == .temperature ? 32.0 : 1.0
+            let tolerance = 4 * Swift.max(value.ulp, scale.ulp)
             return value >= (min ?? -.infinity) - tolerance && value <= (max ?? .infinity) + tolerance
         }
     }
@@ -250,6 +260,11 @@ struct HistoryBin {
     var missing = 0
     var sum = 0.0
     var value: Double? { count > 0 && count == missing ? nil : sum }
+
+    func reading(in days: Range<Date>) -> (amount: Double?, partial: Bool) {
+        let partial = span.clamped(to: days) != span
+        return (partial && count == 0 ? nil : value, partial)
+    }
 
     static func chart(_ entries: [HistoryEntry], in span: Range<Date>, calendar: Calendar) -> [Self] {
         let days = calendar.dateComponents([.day], from: span.lowerBound, to: span.upperBound).day ?? 0

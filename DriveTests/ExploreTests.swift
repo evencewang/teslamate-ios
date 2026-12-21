@@ -39,6 +39,18 @@ final class ExploreTests: XCTestCase {
         XCTAssertTrue(HistoryBin.chart([.charge(charge)], in: today, calendar: calendar).isEmpty)
     }
 
+    func testFractionalStartPreservesCompletionAtMonthBoundary() {
+        let midnight = date(3, 1)
+        let start = Date(timeIntervalSince1970: midnight.timeIntervalSince1970 - 120.000003)
+        for offset in [-0.000001, 0, 0.000001] {
+            let seconds = 120.000003 + offset
+            let trip = Trip(start: start, minutes: 2, km: 1, seconds: seconds)
+            let charge = Charge(start: start, minutes: 2, kWh: 2, from: nil, to: nil, seconds: seconds)
+            XCTAssertEqual(trip.end, midnight.addingTimeInterval(offset))
+            XCTAssertEqual(charge.end, trip.end)
+        }
+    }
+
     func testDistanceSortKeepsEstimatesSeparateAndMissingLastBothWays() {
         let start = date(2, 1)
         let trips: [HistoryEntry] = [
@@ -112,13 +124,15 @@ final class ExploreTests: XCTestCase {
         XCTAssertFalse(rate.matches(.charge(charge)))
 
         let fahrenheit = snapshot.displaying(distance: "", temperature: "F", pressure: "")
-        let temperature = try XCTUnwrap(HistoryFilter.parse(.temperature, min: "24.8", max: "24.8", in: fahrenheit))
-        var trip = Trip(start: date(1, 1), minutes: 10, km: 3, outsideC: -4)
-        XCTAssertTrue(temperature.matches(.trip(trip)))
-        trip.outsideC = -4.00000001
-        XCTAssertFalse(temperature.matches(.trip(trip)))
-        trip.outsideC = -3.99999999
-        XCTAssertFalse(temperature.matches(.trip(trip)))
+        for (celsius, limit) in [(-4.0, "24.8"), (1.0, "33.8"), (1.5, "34.7")] {
+            let temperature = try XCTUnwrap(HistoryFilter.parse(.temperature, min: limit, max: limit, in: fahrenheit))
+            var trip = Trip(start: date(1, 1), minutes: 10, km: 3, outsideC: celsius)
+            XCTAssertTrue(temperature.matches(.trip(trip)))
+            trip.outsideC = celsius - 0.00000001
+            XCTAssertFalse(temperature.matches(.trip(trip)))
+            trip.outsideC = celsius + 0.00000001
+            XCTAssertFalse(temperature.matches(.trip(trip)))
+        }
     }
 
     func testChargeDetailPreservesRangeButUsesLiveCostAndEligibility() {
@@ -179,6 +193,31 @@ final class ExploreTests: XCTestCase {
         let all = [unknown, paid, free]
         XCTAssertEqual(HistoryQuery(sort: .cost).select(all, in: nil).compactMap(\.key.id), [2, 1, 3])
         XCTAssertEqual(HistoryQuery(sort: .cost, ascending: true).select(all, in: nil).compactMap(\.key.id), [1, 2, 3])
+    }
+
+    func testOfflineChartKeepsSavedReadingsAndDistinguishesUncoveredDays() throws {
+        var saved = snapshot
+        let calendar = saved.historyCalendar
+        let trip = Trip(start: date(3, 10, hour: 9), minutes: 5, km: 8)
+        saved.week = [Day(day: date(3, 10), km: 8, kWh: 0)]
+        saved.totals = Rollup(trips: [trip]).totals(since: date(3, 8, hour: 11))
+        let days = saved.historyDays
+        XCTAssertEqual(days, date(3, 8)..<date(3, 11))
+        let now = date(3, 13)
+        for period in [HistoryPeriod.today, .yesterday] {
+            let span = try XCTUnwrap(period.bounds(in: calendar, now: now))
+            XCTAssertFalse(span.overlaps(days))
+        }
+        let week = try XCTUnwrap(HistoryPeriod.week.bounds(in: calendar, now: now))
+        let daily = HistoryBin.chart([.trip(trip)], in: week, calendar: calendar)
+        XCTAssertEqual(daily.map { $0.reading(in: days).amount }, [nil, 0, 0, 8, nil, nil, nil])
+        let monthly = HistoryBin.chart([.trip(trip)], in: date(3, 1)..<date(4, 1), calendar: calendar)
+        let reading = try XCTUnwrap(monthly.first { $0.count > 0 }).reading(in: days)
+        XCTAssertTrue(reading.partial)
+        XCTAssertEqual(reading.amount, 8)
+        let charge = Charge(start: now, minutes: 1, kWh: 4, from: nil, to: nil)
+        let newer = HistoryBin.chart([.charge(charge)], in: week, calendar: calendar)
+        XCTAssertEqual(newer.last?.reading(in: days).amount, 4)
     }
 
     func testChartDrillInClipsEdgesAndKeepsEmptyAndUnknownDaysDistinct() throws {

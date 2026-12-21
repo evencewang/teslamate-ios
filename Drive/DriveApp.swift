@@ -150,7 +150,6 @@ struct RootView: View {
                 NavigationStack { welcome }
             }
         }
-        .environment(store)
         .task(id: section == .overview ? nil : store.checkedAt) {
             if section != .overview { await store.loadHistory() }
         }
@@ -194,7 +193,6 @@ struct RootView: View {
                         description: Text("Refresh lifetime history in Trends or sign in again."))
                 }
             }
-            .environment(store)
             .coveredWhenInactive()
         }
         // A confirmed action can outlive its sheet. Only poll the same TeslaMate feed in the foreground.
@@ -208,6 +206,7 @@ struct RootView: View {
                 guard phase == .active, store.fleet === fleet, fleet.sentAt == sent else { return }
                 await store.refreshControls(for: fleet)
             }
+            if !Task.isCancelled, store.fleet === fleet { fleet.finishCommandWait(sent: sent) }
         }
         .task(id: store.fleet?.wakeRetryAt) {
             guard let fleet = store.fleet, let until = fleet.wakeRetryAt else { return }
@@ -244,6 +243,8 @@ struct RootView: View {
                 .coveredWhenInactive()
             }
         }
+        // Keep all presented sheets, including report preferences in Settings, inside the store environment.
+        .environment(store)
     }
 
     private func progressDate(for page: SectionID) -> Date? {
@@ -554,25 +555,45 @@ private struct Landscape: View {
 }
 
 private extension RootView {
+    func unitPicker(_ name: String, _ selection: Binding<String>, automatic: String,
+                    choices: [String], prefix: String = "") -> some View {
+        let inherited = "Automatic (\(prefix)\(automatic))"
+        let value = selection.wrappedValue.isEmpty ? inherited : prefix + selection.wrappedValue
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                                                 : AnyLayout(HStackLayout(spacing: 8))
+        return Menu {
+            Picker(name, selection: selection) {
+                Text(inherited).tag("")
+                ForEach(choices, id: \.self) { Text(prefix + $0).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            layout {
+                Text(name).foregroundStyle(.primary)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                HStack(spacing: 5) {
+                    Text(value)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption)
+                }
+                .foregroundStyle(Color.detailText)
+            }
+            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(name), \(value)")
+    }
+
     var settingsView: some View {
         NavigationStack {
             Form {
                 Section("Display units") {
-                    Picker("Distance", selection: $distanceUnit) {
-                        Text("Automatic (\(store.reading?.unit ?? "km"))").tag("")
-                        Text("km").tag("km")
-                        Text("mi").tag("mi")
-                    }
-                    Picker("Temperature", selection: $temperatureUnit) {
-                        Text("Automatic (°\(store.reading?.vehicle?.temperatureUnit ?? "C"))").tag("")
-                        Text("°C").tag("C")
-                        Text("°F").tag("F")
-                    }
-                    Picker("Tire pressure", selection: $pressureUnit) {
-                        Text("Automatic (\(store.reading?.vehicle?.pressureUnit ?? "bar"))").tag("")
-                        Text("bar").tag("bar")
-                        Text("psi").tag("psi")
-                    }
+                    unitPicker("Distance", $distanceUnit, automatic: store.reading?.unit ?? "km", choices: ["km", "mi"])
+                    unitPicker("Temperature", $temperatureUnit,
+                               automatic: store.reading?.vehicle?.temperatureUnit ?? store.archive?.temperatureUnit ?? "C",
+                               choices: ["C", "F"], prefix: "°")
+                    unitPicker("Tire pressure", $pressureUnit,
+                               automatic: store.reading?.vehicle?.pressureUnit ?? "bar", choices: ["bar", "psi"])
                 }
                 if let connection = store.connection, connection.source == .history,
                    store.reading?.hasArchive == true || connection.historyKey != nil {
