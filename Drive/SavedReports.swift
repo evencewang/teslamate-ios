@@ -108,7 +108,7 @@ extension Reader {
     }
 
     func savedReports(token: String, scope: String, before: String?) async throws -> SavedPage {
-        try await perform(savedRequest(token: token, scope: scope, before: before)) { bytes, response in
+        try await perform(savedRequest(token: token, scope: scope, before: before), token: token) { bytes, response in
             try await decodeSaved(bytes, response: response, scope: scope, before: before)
         }
     }

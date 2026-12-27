@@ -47,7 +47,7 @@ Enable [owner-only lifetime access](Server/README.md#lifetime-history) for the f
 
 Sort by date, duration, distance, energy, consumption, speed, elevation or temperature as applicable. Charges include battery percentages, grid energy, pricing and efficiency. Choose a minimum, maximum or quick filter separately. Missing values sort last. Change the sort without losing the filter. Charts and totals use the same matches as the list. A recent-only server shows a limited list and cannot provide lifetime filters.
 
-**Offline access** is optional. After loading Trips, Charges or Trends, open Settings and enable **Keep history on this iPhone**. This requires an expiring, saved Access session. The app shows when the last complete copy was checked. Switching sources, disconnecting or losing authorization clears the copy. The app checks for changes during refresh and discards unfinished downloads. No route is saved with the archive.
+**Offline access** is optional. After loading Trips, Charges or Trends, open Settings and enable **Keep history on this iPhone**. This requires a saved sign-in with an expiry date. The app shows when the last complete copy was checked. Switching sources, disconnecting or losing authorization clears the copy. The app checks for changes during refresh and discards unfinished downloads. No route is saved with the archive.
 
 ### Reports
 
@@ -129,9 +129,13 @@ If the car is asleep, tap **Wake vehicle**, confirm **Wake** and authenticate. T
 
 You can switch sources in **Settings → Connection**. The new source takes effect only after it returns a valid reading. If the add-on lacks the odometer comparison or monthly activity, [upgrade the existing view](Server/README.md#upgrade-an-existing-installation).
 
+### Sign in with Atrium
+
+On a configured iPhone, open **Settings → Sign in with Atrium**, enter your Atrium credentials and approve the enrolled phone once. Drive renews access during normal use. The issuer can require a fresh login after 180 days of inactivity or when account access changes. Vehicle actions still need separate approval. **Settings → Disconnect TeslaMate** signs out locally. See [mobile access](Mobile/README.md) for setup and recovery.
+
 ## Maps
 
-Maps of your car require a valid Cloudflare Access session, including on private networks. Tap **Vehicle location** in Overview to see the last recorded position. The car may have moved since that reading. Opening a drive loads the route inline. Tap the map to expand it. [See a demo route](Screenshots/Route.png).
+Maps of your car require a valid Cloudflare Access or configured Atrium session, including on private networks. Tap **Vehicle location** in Overview to see the last recorded position. The car may have moved since that reading. Opening a drive loads the route inline. Tap the map to expand it. [See a demo route](Screenshots/Route.png).
 
 Opening a map makes a separate request to TeslaMate on the same protected host. The position comes from `GET /?locale=en` and routes use `GET /drive/<id>/gpx`. The history snapshot contains no GPS coordinates. The app keeps map points in memory only while the map is open.
 
@@ -141,7 +145,7 @@ When you open a drive or the vehicle location map, OpenFreeMap receives tile req
 
 ## Privacy
 
-The sign-in window uses a temporary browser session. The device-only Keychain holds the connection settings, expiring Access session and a small summary for offline use. History stays in memory by default. The optional offline copy contains times and session metrics. It is encrypted with a device-only Keychain key, protected while locked and excluded from device backups. Detailed vehicle status and maps stay out of the file. **Settings → Disconnect TeslaMate** clears the saved connection, session, summary, offline history and report notifications.
+Cloudflare sign-in uses a temporary browser session. The device-only Keychain holds the connection settings, expiring Access session and a small summary for offline use. History stays in memory by default. The optional offline copy contains times and session metrics. It is encrypted with a device-only Keychain key, protected while locked and excluded from device backups. Detailed vehicle status and maps stay out of the file. **Settings → Disconnect TeslaMate** clears the saved connection, session, summary, offline history and report notifications.
 
 TeslaMate’s dashboard HTML can include a VIN and precise location. The app ignores the VIN and reads the location only when you open the map. The history snapshot excludes both fields. Neither data source needs Tesla credentials, database passwords or service tokens on the phone.
 

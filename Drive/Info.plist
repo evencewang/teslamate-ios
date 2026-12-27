@@ -4,9 +4,13 @@
 <dict>
     <key>DriveHost</key>
     <string>$(DRIVE_HOST)</string>
+    <key>DriveMobileHost</key>
+    <string>$(DRIVE_MOBILE_HOST)</string>
+    <key>DriveLoginHost</key>
+    <string>$(DRIVE_LOGIN_HOST)</string>
     <key>DriveSource</key>
     <string>$(DRIVE_SOURCE)</string>
     <key>NSFaceIDUsageDescription</key>
-    <string>Verify your identity to set up this iPhone, connect or disconnect Tesla, and approve each vehicle command.</string>
+    <string>Verify your identity to sign in to Atrium, set up this iPhone, connect or disconnect Tesla, and approve each vehicle command.</string>
 </dict>
 </plist>

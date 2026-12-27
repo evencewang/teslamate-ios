@@ -1,0 +1,7 @@
+# Opt-in. These are hostnames and a public Ed25519 verification key only.
+services:
+  drive-commands:
+    environment:
+      DRIVE_MOBILE_HOST: ${DRIVE_MOBILE_HOST:?Dedicated mobile hostname required}
+      DRIVE_LOGIN_HOST: ${DRIVE_LOGIN_HOST:?Trusted login hostname required}
+      DRIVE_LOGIN_PUBLIC_KEY: ${DRIVE_LOGIN_PUBLIC_KEY:?Pinned login issuer public key required}

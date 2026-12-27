@@ -1,4 +1,4 @@
-// The tunnel and this service both validate the same Cloudflare Access assertion.
+// The standard route validates Cloudflare Access. An optional mobile host has a separate issuer.
 package main
 
 import (
@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/evencewang/teslamate-ios/Mobile"
 	_ "github.com/lib/pq"
 )
 
@@ -40,6 +41,15 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 		w.Header().Set("Vary", "X-Drive-Archive")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		native := mobile.Authorized(r.Context())
+		if native && (archive == nil || !hexSecret.MatchString(archive.emailDigest)) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if native && r.URL.RequestURI() != path {
+			mobileMap(w, r)
+			return
+		}
 		if r.URL.RequestURI() != path {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -65,17 +75,23 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
-		assertion := r.Header.Get("Cf-Access-Jwt-Assertion")
-		token, err := verifier.Verify(ctx, assertion)
-		if err != nil || token.Subject == "" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
+		var identity string
+		var err error
+		singleAssertion := native || len(r.Header.Values("Cf-Access-Jwt-Assertion")) == 1
+		if native {
+			identity = archive.emailDigest
+		} else {
+			token, verifyErr := verifier.Verify(ctx, r.Header.Get("Cf-Access-Jwt-Assertion"))
+			if verifyErr != nil || token.Subject == "" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			identity = appIdentity(token)
 		}
-		identity := appIdentity(token)
 		canEdit := editor != nil && identity != "" && identity == editor.emailDigest
 		canRead := archive != nil && identity != "" && archive.emailDigest == identity
 		if len(r.Header.Values("X-Drive-Saved")) != 0 {
-			if !canRead || archive.library == nil || len(r.Header.Values("Cf-Access-Jwt-Assertion")) != 1 ||
+			if !canRead || archive.library == nil || !singleAssertion ||
 				len(r.Header.Values("Origin")) != 0 || len(r.Header.Values("Sec-Fetch-Site")) != 0 {
 				w.WriteHeader(http.StatusForbidden)
 				return
@@ -84,7 +100,7 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 			return
 		}
 		if len(r.Header.Values("X-Drive-Progress")) != 0 {
-			if !canRead || archive.progress == nil || len(r.Header.Values("Cf-Access-Jwt-Assertion")) != 1 {
+			if !canRead || archive.progress == nil || !singleAssertion {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
@@ -124,7 +140,7 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 			return
 		}
 		if report {
-			if !canRead || len(r.Header.Values("Cf-Access-Jwt-Assertion")) != 1 || len(r.Header.Values("Origin")) > 0 || len(r.Header.Values("Sec-Fetch-Site")) > 0 {
+			if !canRead || !singleAssertion || len(r.Header.Values("Origin")) > 0 || len(r.Header.Values("Sec-Fetch-Site")) > 0 {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
@@ -145,7 +161,7 @@ func endpoint(verifier *oidc.IDTokenVerifier, read readSnapshot, editor *costEdi
 			return
 		}
 		if patch {
-			if !canEdit || len(r.Header.Values("Cf-Access-Jwt-Assertion")) != 1 {
+			if !canEdit || !singleAssertion {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
@@ -229,7 +245,7 @@ func main() {
 		return payload, err
 	}
 	server := http.Server{
-		Addr: ":8080", Handler: endpoint(verifier, read, configuredEditor(), configuredStatus(), configuredArchive(db)), ErrorLog: log.New(io.Discard, "", 0),
+		Addr: ":8080", Handler: mobile.Configure(endpoint(verifier, read, configuredEditor(), configuredStatus(), configuredArchive(db))), ErrorLog: log.New(io.Discard, "", 0),
 		ReadTimeout: 5 * time.Second, WriteTimeout: 24 * time.Second, IdleTimeout: 30 * time.Second,
 		MaxHeaderBytes: 32768,
 	}

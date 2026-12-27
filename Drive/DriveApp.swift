@@ -221,6 +221,18 @@ struct RootView: View {
                 weekOpens = [:]
             }
         }
+        .sheet(isPresented: $store.showAtrium) {
+            NavigationStack {
+                AtriumSignInView(store: store)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel", systemImage: "xmark") { store.showAtrium = false }
+                                .labelStyle(.iconOnly).disabled(store.busy)
+                        }
+                    }
+            }
+            .coveredWhenInactive()
+        }
         .sheet(isPresented: $settings) {
             settingsView.coveredWhenInactive()
         }
@@ -473,6 +485,14 @@ struct RootView: View {
                     Text("Connect to your TeslaMate server.").foregroundStyle(Color.detailText)
                 }
 
+                if store.atriumEnabled {
+                    Button { store.showAtrium = true } label: {
+                        Label("Sign in with Atrium", systemImage: "person.crop.circle")
+                            .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Server").font(.subheadline.weight(.medium))
                     TextField("Server address", text: $store.address,
@@ -537,7 +557,12 @@ struct RootView: View {
                 Label(message, systemImage: "exclamationmark.circle")
                     .font(.subheadline).accessibilityElement(children: .combine)
                 if store.needsSignIn {
-                    Button("Sign in", action: connect).frame(minHeight: 44)
+                    if store.atriumEnabled {
+                        Button("Sign in with Atrium") { store.showAtrium = true }.frame(minHeight: 44)
+                    }
+                    if !store.usesAtrium {
+                        Button(store.atriumEnabled ? "Use Cloudflare" : "Sign in", action: connect).frame(minHeight: 44)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -587,6 +612,24 @@ private extension RootView {
     var settingsView: some View {
         NavigationStack {
             Form {
+                if store.atriumEnabled {
+                    Section {
+                        if store.usesAtrium && !store.needsSignIn {
+                            Label("Signed in with Atrium", systemImage: "person.crop.circle.badge.checkmark")
+                        } else {
+                            NavigationLink {
+                                AtriumSignInView(store: store)
+                            } label: {
+                                Label("Sign in with Atrium", systemImage: "person.crop.circle")
+                            }
+                            .disabled(store.busy || store.fleet?.busy == true)
+                        }
+                    } footer: {
+                        Text(store.usesAtrium
+                             ? "This iPhone renews your session while you use Drive. Disconnect below to sign out."
+                             : "Stay signed in on this iPhone with your Atrium account.")
+                    }
+                }
                 Section("Display units") {
                     unitPicker("Distance", $distanceUnit, automatic: store.reading?.unit ?? "km", choices: ["km", "mi"])
                     unitPicker("Temperature", $temperatureUnit,
@@ -659,7 +702,7 @@ private extension RootView {
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { settings = false }
+                    Button("Done") { settings = false }.disabled(store.busy)
                 }
             }
         }

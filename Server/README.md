@@ -1,5 +1,7 @@
 # Optional history add-on
 
+Keep [Mobile](../Mobile/README.md) beside this directory when building. Atrium login is optional. The standard Cloudflare path works without mobile login settings.
+
 Atrium Drive’s Standard mode works without this service. The add-on supplies vehicle readings, seven daily and 12 monthly summaries, all-time totals and up to 40 recent trips and 40 recent charges. Owner-only lifetime history is optional. Other clients can use the endpoint independently of the iPhone app.
 
 **Read-only by default.** The service accepts `GET /mobile/v1/snapshot` with no query or body. It reads limited PostgreSQL views and never contacts Tesla. The response excludes VINs, vehicle names, coordinates and addresses. Session IDs, times, costs and distances still reveal activity. Restrict access and keep request and response bodies out of logs.

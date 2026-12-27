@@ -1,7 +1,10 @@
 name: atrium-drive-commands
 services:
   drive-commands:
-    build: .
+    build:
+      context: .
+      additional_contexts:
+        mobile: ../Mobile
     restart: unless-stopped
     read_only: true
     user: "65532:65532"

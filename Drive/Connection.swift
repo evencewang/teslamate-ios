@@ -49,9 +49,10 @@ struct Vault {
         safe.summary = connection.summary?.summary
         safe.token = connection.expires == nil ? nil : connection.validToken
         if safe.token == nil || safe.source != .history { safe.historyKey = nil }
+        let deviceLogin = safe.token?.hasPrefix(AtriumLogin.prefix) == true
         let attributes: [String: Any] = [
             kSecValueData as String: try JSONEncoder().encode(safe),
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            kSecAttrAccessible as String: deviceLogin ? kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly : kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         ]
         var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {

@@ -82,7 +82,7 @@ struct FleetReply: Decodable, Sendable {
 
 enum FleetFailure: Error {
     case access, unavailable, cancelled, unconfirmed, connectionUnknown, enrollment, response(String, Int)
-    case approvalInterrupted, approvalFailed, signInClosed, signInPresentation, signInDenied, invalidCallback
+    case approvalInterrupted, approvalFailed, signInClosed, signInPresentation, signInDenied, invalidCallback, notSent
 }
 
 extension Reader {
@@ -103,7 +103,7 @@ extension Reader {
         let request = try controlRequest(call, token: token)
         let result: FleetReply
         do {
-            result = try await perform(request) { bytes, response in
+            result = try await perform(request, token: token) { bytes, response in
                 guard let http = response as? HTTPURLResponse, http.url == request.url else {
                     throw ReadFailure.unsupported
                 }
@@ -121,6 +121,8 @@ extension Reader {
                 guard (http.statusCode == 200) == (reply.error == nil) else { throw ReadFailure.unsupported }
                 return reply
             }
+        } catch is MobileFailure {
+            throw FleetFailure.notSent
         } catch ReadFailure.signIn {
             throw FleetFailure.access
         } catch {
@@ -255,6 +257,7 @@ final class FleetStore {
         do {
             reply = try await post(reader, req, token)
         } catch {
+            if case FleetFailure.notSent = error { throw error }
             if case FleetFailure.access = error { throw error }
             if req.op == "command" { throw FleetFailure.unconfirmed }
             if req.op == "finish" || req.op == "disconnect" {
@@ -293,7 +296,13 @@ final class FleetStore {
               request.action != "wake" || challenge.wakeSupported == true else { throw FleetFailure.unavailable }
         let deadline = Date(timeIntervalSince1970: TimeInterval(expires))
         guard (0...35).contains(deadline.timeIntervalSinceNow) else { throw FleetFailure.response("expired", 0) }
-        let message = try request.approvalMessage(host: host, challenge: challenge)
+        // Both account routes use the original enrollment host for the signed approval.
+        var approvalHost = host
+        if token.hasPrefix(AtriumLogin.prefix) {
+            guard let hosts = AtriumHosts.configured, host == hosts.mobile else { throw FleetFailure.access }
+            approvalHost = hosts.standard
+        }
+        let message = try request.approvalMessage(host: approvalHost, challenge: challenge)
         guard !Task.isCancelled else { throw FleetFailure.cancelled }
         let signature = try await sign(message, reason)
         guard !Task.isCancelled, !signature.isEmpty else { throw FleetFailure.cancelled }
@@ -377,6 +386,8 @@ final class FleetStore {
             needsSetup = phoneID == nil
             awaitingPhoneApproval = phoneID != nil
             notice = awaitingPhoneApproval ? nil : "Set up this iPhone to authorize controls."
+        } catch FleetFailure.notSent {
+            notice = "Couldn’t verify your sign-in. No command was sent."
         } catch FleetFailure.access {
             clearReadiness()
             notice = "Refresh Overview to sign in again."

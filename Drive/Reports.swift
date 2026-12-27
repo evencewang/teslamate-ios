@@ -212,7 +212,7 @@ extension Reader {
     func consumption(_ report: ConsumptionReport, snapshot: Snapshot, token: String, scope: String,
                      revision: String) async throws -> EngineReport {
         let request = try consumptionRequest(report, token: token, scope: scope, revision: revision)
-        return try await perform(request) { bytes, response in
+        return try await perform(request, token: token) { bytes, response in
             let body = try await reportBody(bytes, response: response, limit: 16_384)
             return try EngineReport.decode(body, for: report, snapshot: snapshot)
         }
@@ -244,7 +244,7 @@ extension Reader {
                                         start: written ? report.start : nil, revision: written ? revision : nil,
                                         reanalyze: reanalyze, structured: structured,
                                         save: written && snapshot.hasSavedReports == true)
-        return try await perform(request) { bytes, response in
+        return try await perform(request, token: token) { bytes, response in
             if let http = response as? HTTPURLResponse, http.url == url {
                 if http.statusCode == 507 { throw ReportFailure.storage }
                 if http.statusCode == 429 || (http.statusCode == 503 && http.value(forHTTPHeaderField: "Retry-After") != nil) {

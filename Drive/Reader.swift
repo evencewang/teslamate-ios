@@ -65,7 +65,7 @@ struct Reader: Sendable {
         request.httpShouldHandleCookies = false
         // TeslaMate routes its XML export through the HTML browser pipeline.
         request.setValue(tripID == nil ? contentType : "application/xml, text/html", forHTTPHeaderField: "Accept")
-        if let token {
+        if let token, !token.hasPrefix(AtriumLogin.prefix) {
             guard token.wholeMatch(of: /[A-Za-z0-9._-]+/) != nil else { throw ReadFailure.signIn }
             request.setValue("CF_Authorization=" + token, forHTTPHeaderField: "Cookie")
         }
@@ -73,7 +73,7 @@ struct Reader: Sendable {
     }
 
     func fetch(token: String?) async throws -> Snapshot {
-        try await perform(request(token: token), decode: decode)
+        try await perform(request(token: token), token: token, decode: decode)
     }
 
     func costRequest(_ charge: Charge, cents: Int, token: String?) throws -> URLRequest {
@@ -95,7 +95,10 @@ struct Reader: Sendable {
 
     func saveCost(_ charge: Charge, cents: Int, token: String?) async throws {
         let patch = try costRequest(charge, cents: cents, token: token)
-        try await perform(patch) { _, response in try confirmCost(response) }
+        do { try await perform(patch, token: token) { _, response in try confirmCost(response) } }
+        catch ReadFailure.signIn { throw CostFailure.signIn }
+        catch is ReadFailure { throw CostFailure.unavailable }
+        catch is MobileFailure { throw CostFailure.unavailable }
     }
 
     func confirmCost(_ response: URLResponse) throws {
@@ -110,7 +113,7 @@ struct Reader: Sendable {
     }
 
     func route(tripID: Int, token: String?) async throws -> [TrackPoint] {
-        try await perform(request(token: token, tripID: tripID)) { bytes, response in
+        try await perform(request(token: token, tripID: tripID), token: token) { bytes, response in
             try await decodeRoute(bytes, response: response, tripID: tripID)
         }
     }
@@ -118,11 +121,28 @@ struct Reader: Sendable {
     func lastPosition(token: String?) async throws -> TrackPoint? {
         guard let token else { throw ReadFailure.signIn }
         let dashboard = try Reader(address: host, source: .standard)
-        return try await dashboard.perform(dashboard.request(token: token), decode: dashboard.decodePosition)
+        return try await dashboard.perform(dashboard.request(token: token), token: token, decode: dashboard.decodePosition)
     }
 
-    func perform<Value>(_ request: URLRequest,
-                                decode: (URLSession.AsyncBytes, URLResponse) async throws -> Value) async throws -> Value {
+    func perform<Value>(_ original: URLRequest, token: String?,
+                        decode: (URLSession.AsyncBytes, URLResponse) async throws -> Value) async throws -> Value {
+        if let token, token.hasPrefix(AtriumLogin.prefix) {
+            return try await AtriumSession.shared.authorized(original, handle: token, host: AtriumHosts.configured?.mobile) {
+                try await transmit($0, decode: decode)
+            }
+        }
+        return try await transmit(original, decode: decode)
+    }
+
+    func trialSnapshot(_ grant: AtriumGrant) async throws -> Snapshot {
+        guard host == AtriumHosts.configured?.mobile, source == .history else { throw LoginFailure.connection }
+        var trial = try request(token: nil)
+        trial.setValue("Bearer " + grant.access, forHTTPHeaderField: "Authorization")
+        return try await transmit(trial, decode: decode)
+    }
+
+    private func transmit<Value>(_ request: URLRequest,
+                                 decode: (URLSession.AsyncBytes, URLResponse) async throws -> Value) async throws -> Value {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
@@ -133,8 +153,11 @@ struct Reader: Sendable {
         defer { session.invalidateAndCancel() }
         do {
             let (bytes, response) = try await session.bytes(for: request)
+            if request.value(forHTTPHeaderField: "Authorization") != nil, response.url == request.url,
+               (response as? HTTPURLResponse)?.statusCode == 401 { throw MobileFailure.rejected }
             return try await decode(bytes, response)
-        } catch let failure as ReportFailure {
+        } catch let failure as MobileFailure { throw failure }
+        catch let failure as ReportFailure {
             throw failure
         } catch let failure as CostFailure {
             throw failure
@@ -300,7 +323,7 @@ private final class GPX: NSObject, XMLParserDelegate {
     }
 }
 
-private final class ReadDelegate: NSObject, URLSessionTaskDelegate {
+final class ReadDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? {
         nil

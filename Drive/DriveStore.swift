@@ -6,6 +6,12 @@ final class DriveStore {
     var address: String
     var source: Source
     var signInURL: URL?
+    var showAtrium = false
+    var atriumEnabled: Bool {
+        guard !isDemo, let hosts = AtriumHosts.configured else { return false }
+        return connection == nil || connection?.host == hosts.standard || connection?.host == hosts.mobile
+    }
+    var usesAtrium: Bool { connection != nil && connection?.host == AtriumHosts.configured?.mobile }
     private(set) var connection: Connection?
     private(set) var reading: Snapshot?
     private(set) var checkedAt: Date?
@@ -105,6 +111,10 @@ final class DriveStore {
         do {
             if let saved = try vault.load() {
                 connection = saved
+                if let token = saved.validToken, token.hasPrefix(AtriumLogin.prefix),
+                   saved.host == AtriumHosts.configured?.mobile {
+                    activateAtrium(token)
+                }
                 address = saved.host
                 source = saved.source
                 reading = saved.summary
@@ -150,7 +160,11 @@ final class DriveStore {
                 message = "Couldn’t remove the saved connection. Unlock your phone and try again."
                 return
             }
-            address = ""
+            if usesAtrium, let token = connection?.token, let hosts = AtriumHosts.configured {
+                AtriumSession.shared.activate(nil)
+                Task { _ = try? await AtriumLogin(hosts: hosts).renew(token, logout: true) }
+            }
+            address = AtriumHosts.configured?.standard ?? ""
             source = .standard
             clearAlerts()
         }
@@ -225,6 +239,7 @@ final class DriveStore {
 
     private func expireSession() throws {
         guard var current = connection else { return }
+        if usesAtrium { AtriumSession.shared.activate(nil) }
         current.token = nil
         current.expires = nil
         current.historyKey = nil
@@ -399,8 +414,75 @@ final class DriveStore {
         }
     }
 
+    private func activateAtrium(_ handle: String, grant: AtriumGrant? = nil) {
+        AtriumSession.shared.activate(handle, grant: grant) { [weak self] value, until in
+            guard let self, var current = connection, current.token == value else { return }
+            current.expires = until
+            connection = current
+            do { try vault.save(current) }
+            catch { message = "Couldn’t save the renewed sign-in. Unlock your iPhone and refresh." }
+        }
+    }
+
+    func signInToAtrium(username: String, password: String) async throws {
+        guard atriumEnabled, let hosts = AtriumHosts.configured, !busy, fleet?.busy != true else {
+            throw LoginFailure.unavailable
+        }
+        busy = true
+        defer { busy = false }
+        let (handle, grant) = try await AtriumLogin(hosts: hosts).enroll(username: username, password: password)
+        try await installAtrium(handle: handle, grant: grant, hosts: hosts)
+    }
+
+    func installAtrium(handle: String, grant: AtriumGrant, hosts: AtriumHosts,
+                       verify: (Reader, AtriumGrant) async throws -> Snapshot = { try await $0.trialSnapshot($1) }) async throws {
+        let reader = try Reader(address: hosts.mobile, source: .history)
+        let session = sessionID
+        do {
+            let snapshot = try await verify(reader, grant)
+            guard sessionID == session, !Task.isCancelled, snapshot.hasArchive == true,
+                  let scope = snapshot.archiveScope, let car = snapshot.controlsCarID,
+                  reading?.controlsCarID == nil || reading?.controlsCarID == car,
+                  connection?.reportScope == nil || connection?.reportScope == scope else {
+                throw LoginFailure.connection
+            }
+            let now = Date()
+            var current = Connection(host: hosts.mobile, source: .history, token: handle, expires: grant.until)
+            current.update(with: snapshot, at: now)
+            let keep = archive?.scope == scope && archive?.zone == snapshot.zone
+            if keep { current.historyKey = connection?.historyKey }
+            try vault.save(current)
+            activateAtrium(handle, grant: grant)
+            if reading?.zone != nil, reading?.zone != snapshot.zone { clearAlerts() }
+            if keep {
+                cancelHistoryLoad()
+                sessionID = UUID()
+                reportResults.removeAll()
+            } else { clearArchive() }
+            if let pendingControl, pendingControl.host == hosts.standard, pendingControl.car == car {
+                self.pendingControl = (hosts.mobile, car)
+            }
+            address = current.host
+            source = .history
+            connection = current
+            reading = snapshot
+            checkedAt = now
+            lastAttempt = now
+            needsCompletedRefresh = false
+            message = nil
+            needsSignIn = false
+            fleet = FleetStore(self)
+            fleet?.observe(snapshot)
+        } catch { throw LoginFailure.connection }
+    }
+
     func refresh(interactive: Bool = false, cookie: HTTPCookie? = nil, switchingTo choice: Source? = nil) async {
         guard !isDemo, !busy else { return }
+        if usesAtrium && (needsSignIn || connection?.validToken == nil) {
+            if !needsSignIn { try? expireSession() }
+            if interactive { showAtrium = true }
+            return
+        }
         busy = true
         defer { busy = false }
         message = nil
@@ -426,6 +508,8 @@ final class DriveStore {
 
             let snapshot = try await fetch(reader, current.validToken)
             guard !Task.isCancelled, sessionID == session else { return }
+            if let token = current.token, token.hasPrefix(AtriumLogin.prefix),
+               let until = AtriumSession.shared.expiry(token) { current.expires = until }
             if current.token != nil && current.validToken == nil { throw ReadFailure.signIn }
             cancelHistoryLoad()
             let now = Date()
@@ -460,7 +544,9 @@ final class DriveStore {
             try vault.save(current)
         } catch ReadFailure.signIn {
             do { try expireSession() } catch { return }
-            if interactive && cookie == nil {
+            if interactive && usesAtrium {
+                showAtrium = true
+            } else if interactive && cookie == nil {
                 signInURL = try? Reader(address: address.trimmingCharacters(in: .whitespacesAndNewlines),
                                         source: source).url
             } else {

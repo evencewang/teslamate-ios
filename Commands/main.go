@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/evencewang/teslamate-ios/Mobile"
 )
 
 const path = "/mobile/v1/controls"
@@ -36,6 +37,7 @@ type account interface {
 type controls struct {
 	verifier            *oidc.IDTokenVerifier
 	owner, domain, host string
+	mobileSubject       string
 	key                 approvalKey
 	car                 int
 	account             account
@@ -132,15 +134,18 @@ func (s *controls) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(r.Header.Values("Content-Type")) != 1 || r.Header.Get("Content-Type") != "application/json" ||
 		len(r.Header.Values("X-Drive-Controls")) != 1 || r.Header.Get("X-Drive-Controls") != "1" ||
-		len(r.Header.Values("Cf-Access-Jwt-Assertion")) != 1 ||
+		(!mobile.Authorized(r.Context()) && len(r.Header.Values("Cf-Access-Jwt-Assertion")) != 1) ||
 		len(r.Header.Values("Origin")) != 0 || len(r.Header.Values("Sec-Fetch-Site")) != 0 {
 		w.WriteHeader(403)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
-	subject := s.ownerID(ctx, r.Header.Get("Cf-Access-Jwt-Assertion"))
-	if subject == "" {
+	subject := s.mobileSubject
+	if !mobile.Authorized(ctx) {
+		subject = s.ownerID(ctx, r.Header.Get("Cf-Access-Jwt-Assertion"))
+	}
+	if subject == "" || (s.mobileSubject != "" && subject != s.mobileSubject) {
 		w.WriteHeader(403)
 		return
 	}
@@ -331,7 +336,15 @@ func main() {
 	keys := oidc.NewRemoteKeySet(ctx, issuer+"/cdn-cgi/access/certs")
 	verifier := oidc.NewVerifier(issuer, keys, &oidc.Config{ClientID: aud})
 	handler := &controls{verifier: verifier, owner: owner, host: host, key: key, domain: address.Hostname(), car: car, account: auth, send: send}
-	server := http.Server{Addr: ":8080", Handler: handler, ErrorLog: log.New(io.Discard, "", 0),
+	if os.Getenv("DRIVE_MOBILE_HOST") != "" {
+		// Both logins must resolve to the same previously approved Tesla grant.
+		subject := secret("mobile-owner")
+		if !regexp.MustCompile("^[a-f0-9-]{36}$").MatchString(subject) || (auth.link.Owner != "" && !auth.linked(subject)) {
+			log.Fatal("Mobile owner does not match this installation")
+		}
+		handler.mobileSubject = subject
+	}
+	server := http.Server{Addr: ":8080", Handler: mobile.Configure(handler), ErrorLog: log.New(io.Discard, "", 0),
 		ReadTimeout: 5 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
 	if server.ListenAndServe() != nil {
 		log.Fatal("Command service stopped")

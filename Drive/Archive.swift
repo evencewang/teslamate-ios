@@ -32,7 +32,7 @@ extension Reader {
     }
 
     func historyPage(offset: Int, token: String) async throws -> HistoryPage {
-        try await perform(historyRequest(offset: offset, token: token)) { bytes, response in
+        try await perform(historyRequest(offset: offset, token: token), token: token) { bytes, response in
             let data = try await read(bytes, response: response, expected: url,
                                       type: "application/json", limit: 131_072)
             return try HistoryPage.decode(data)

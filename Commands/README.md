@@ -1,5 +1,7 @@
 # Optional vehicle controls
 
+Keep [Mobile](../Mobile/README.md) beside this directory when building. Atrium login is optional. The standard Cloudflare path works without mobile login settings.
+
 For one owner, one enabled TeslaMate car and Tesla’s North American Fleet API. Start with the [history add-on](../Server/README.md). Standard mode, read-only history and [optional CAD cost editing](../Server/README.md#optional-cad-cost-editing) work without this service. Controls need no cost writer.
 
 - **`car.example.org`** stays behind Cloudflare Access. The app sends control requests here. The separate command container has no database connection or published port.

@@ -163,7 +163,7 @@ extension Reader {
 
     func currentDrive(token: String, scope: String) async throws -> CurrentDrive? {
         let start = Date()
-        return try await perform(progressRequest(token: token, scope: scope)) { bytes, response in
+        return try await perform(progressRequest(token: token, scope: scope), token: token) { bytes, response in
             try await decodeProgress(bytes, response: response, scope: scope, requestedAt: start)
         }
     }
